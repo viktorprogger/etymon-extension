@@ -1,0 +1,53 @@
+{
+  "name": "php-lsp-client",
+  "displayName": "PHP LSP Client",
+  "description": "Minimal LSP client that runs a PHP LSP server in Docker",
+  "version": "0.0.7",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.83.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/*.php",
+    "onLanguage:php",
+    "onCommand:php-lsp.reindexProject"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "php-lsp.reindexProject",
+        "title": "PHP LSP: Reindex Project"
+      }
+    ],
+    "configuration": {
+      "title": "PHP LSP Client",
+      "properties": {
+        "php-lsp.serverRoot": {
+          "type": "string",
+          "default": "",
+          "description": "Path to php-lsp-go server sources (used as cwd for the server process)"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --allow-missing-repository --skip-license"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "@types/vscode": "^1.83.0",
+    "@vscode/vsce": "^3.7.1",
+    "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1",
+    "vscode-languageserver-protocol": "^3.17.5"
+  }
+}

@@ -1,0 +1,6 @@
+.vscode/**
+.windsurf/**
+src/**
+*.vsix
+.php-lsp.db
+out/**/*.map
