@@ -2,7 +2,7 @@
   "name": "php-lsp-client",
   "displayName": "PHP LSP Client",
   "description": "Minimal LSP client that runs a PHP LSP server in Docker",
-  "version": "0.0.7",
+  "version": "0.0.11",
   "publisher": "local",
   "engines": {
     "vscode": "^1.83.0"
@@ -13,7 +13,9 @@
   "activationEvents": [
     "workspaceContains:**/*.php",
     "onLanguage:php",
-    "onCommand:php-lsp.reindexProject"
+    "onCommand:php-lsp.reindexProject",
+    "onCommand:php-lsp.moveClass",
+    "onCommand:php-lsp.renameNamespace"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -21,6 +23,14 @@
       {
         "command": "php-lsp.reindexProject",
         "title": "PHP LSP: Reindex Project"
+      },
+      {
+        "command": "php-lsp.moveClass",
+        "title": "PHP LSP: Move Class"
+      },
+      {
+        "command": "php-lsp.renameNamespace",
+        "title": "PHP LSP: Rename Namespace"
       }
     ],
     "configuration": {
