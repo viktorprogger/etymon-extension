@@ -2,7 +2,7 @@
   "name": "php-lsp-client",
   "displayName": "PHP LSP Client",
   "description": "Minimal LSP client that runs a PHP LSP server in Docker",
-  "version": "0.0.11",
+  "version": "0.0.19",
   "publisher": "local",
   "engines": {
     "vscode": "^1.83.0"
@@ -36,10 +36,15 @@
     "configuration": {
       "title": "PHP LSP Client",
       "properties": {
+        "php-lsp.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to php-lsp server binary. If empty, the extension tries bundled server/php-lsp, then falls back to go run using php-lsp.serverRoot."
+        },
         "php-lsp.serverRoot": {
           "type": "string",
           "default": "",
-          "description": "Path to php-lsp-go server sources (used as cwd for the server process)"
+          "description": "Path to php-lsp-go server sources (used as cwd for go run ./main.go)"
         }
       }
     }
@@ -48,6 +53,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
+    "build-server": "node -e \"const cp=require('child_process'); const path=require('path'); const serverRoot=process.env.PHP_LSP_SERVER_ROOT||path.resolve(__dirname,'..','php-lsp'); const outDir=path.resolve(__dirname,'server'); const exe=process.platform==='win32'?'php-lsp.exe':'php-lsp'; const out=path.join(outDir,exe); cp.execSync('go build -o '+JSON.stringify(out)+' .',{cwd:serverRoot,stdio:'inherit'});\"",
     "package": "vsce package --allow-missing-repository --skip-license"
   },
   "devDependencies": {

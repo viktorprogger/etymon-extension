@@ -4,3 +4,5 @@ src/**
 *.vsix
 .php-lsp.db
 out/**/*.map
+
+!server/**

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
+import * as fs from 'fs/promises';
 import * as path from 'path';
 
 let client: LanguageClient | undefined;
@@ -18,12 +19,9 @@ export async function activate(context: vscode.ExtensionContext) {
       return client;
     }
 
-    const serverRoot = vscode.workspace.getConfiguration('php-lsp').get<string>('serverRoot') ?? '/home/viktor/projects/viktorprogger/php-lsp';
-    if (!serverRoot) {
-      vscode.window.showErrorMessage('PHP LSP: configure php-lsp.serverRoot to start the server');
-      ch.appendLine('Server not started: php-lsp.serverRoot is not configured');
-      return undefined;
-    }
+    const cfg = vscode.workspace.getConfiguration('php-lsp');
+    const serverRoot = cfg.get<string>('serverRoot') ?? '';
+    const configuredServerPath = cfg.get<string>('serverPath') ?? '';
 
     const hasPhp = (await vscode.workspace.findFiles('**/*.php', '{**/vendor/**,**/.git/**}', 1)).length > 0;
     if (!hasPhp) {
@@ -38,13 +36,54 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     const dbUri = vscode.Uri.joinPath(storageUri, 'php-lsp.db');
 
-    const serverOptions: ServerOptions = {
-      command: 'go',
-      args: ['run', './main.go'],
-      options: {
-        cwd: serverRoot,
-      },
-    };
+    let serverOptions: ServerOptions | undefined;
+    const bundledExeName = process.platform === 'win32' ? 'php-lsp.exe' : 'php-lsp';
+    const bundledServerPath = context.asAbsolutePath(path.join('server', bundledExeName));
+
+    if (configuredServerPath.trim().length > 0) {
+      serverOptions = {
+        command: configuredServerPath,
+      };
+      ch.appendLine(`Using configured serverPath: ${configuredServerPath}`);
+    } else {
+      try {
+        await fs.access(bundledServerPath);
+        if (process.platform !== 'win32') {
+          try {
+            await fs.chmod(bundledServerPath, 0o755);
+          } catch (error) {
+            ch.appendLine(`chmod failed for bundled server: ${error}`);
+          }
+        }
+        serverOptions = {
+          command: bundledServerPath,
+        };
+        ch.appendLine(`Using bundled server binary: ${bundledServerPath}`);
+      } catch {
+        const hardcodedRoot = '/home/viktor/projects/viktorprogger/php-lsp';
+        const goRunRoot = serverRoot.trim().length > 0 ? serverRoot : hardcodedRoot;
+
+        try {
+          await fs.access(path.join(goRunRoot, 'main.go'));
+          await fs.access(path.join(goRunRoot, 'go.mod'));
+        } catch {
+          vscode.window.showErrorMessage(
+            `PHP LSP: server binary not found and Go sources not found at ${goRunRoot}. Configure php-lsp.serverPath or ensure Go sources exist.`,
+          );
+          ch.appendLine(`Server not started: no serverPath, no bundled binary, and Go sources not found at ${goRunRoot}`);
+          return undefined;
+        }
+
+        serverOptions = {
+          command: 'go',
+          args: ['run', './main.go'],
+          options: {
+            cwd: goRunRoot,
+          },
+        };
+        ch.appendLine(`Using go run with root: ${goRunRoot}`);
+      }
+    }
 
     const clientOptions: LanguageClientOptions = {
       documentSelector: [{ scheme: 'file', language: 'php' }],
@@ -56,7 +95,7 @@ export async function activate(context: vscode.ExtensionContext) {
       traceOutputChannel: ch,
     };
 
-    ch.appendLine(`Starting PHP LSP with workspace root: ${folder.uri.fsPath}, server root: ${serverRoot}`);
+    ch.appendLine(`Starting PHP LSP with workspace root: ${folder.uri.fsPath}`);
     client = new LanguageClient('php-lsp', 'PHP LSP', serverOptions, clientOptions);
     context.subscriptions.push(client);
 
