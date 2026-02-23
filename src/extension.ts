@@ -9,10 +9,40 @@ export async function activate(context: vscode.ExtensionContext) {
   const ch = vscode.window.createOutputChannel('PHP LSP Client');
   context.subscriptions.push(ch);
 
+  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+  status.name = 'PHP LSP';
+  status.text = 'PHP LSP';
+  status.tooltip = 'PHP LSP';
+  status.command = 'php-lsp.reindexProject';
+  status.hide();
+  context.subscriptions.push(status);
+
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) {
     return;
   }
+
+  let progressTitle = 'Indexing PHP project';
+
+  const removeEmptyDirsUp = async (startDir: vscode.Uri, stopDir: vscode.Uri) => {
+    let current = startDir;
+    const stopPath = stopDir.fsPath;
+    for (;;) {
+      if (current.fsPath.length <= stopPath.length) {
+        return;
+      }
+      try {
+        const entries = await vscode.workspace.fs.readDirectory(current);
+        if (entries.length > 0) {
+          return;
+        }
+        await vscode.workspace.fs.delete(current);
+      } catch {
+        return;
+      }
+      current = vscode.Uri.file(path.dirname(current.fsPath));
+    }
+  };
 
   const startClient = async (): Promise<LanguageClient | undefined> => {
     if (client?.isRunning()) {
@@ -98,6 +128,42 @@ export async function activate(context: vscode.ExtensionContext) {
     ch.appendLine(`Starting PHP LSP with workspace root: ${folder.uri.fsPath}`);
     client = new LanguageClient('php-lsp', 'PHP LSP', serverOptions, clientOptions);
     context.subscriptions.push(client);
+
+    client.onNotification('$/progress', (params: any) => {
+      try {
+        const token = params?.token?.value ?? params?.token;
+        if (token !== 'php-lsp-index') {
+          return;
+        }
+
+        const value = params?.value;
+        const kind = value?.kind;
+        if (kind === 'begin') {
+          progressTitle = String(value?.title ?? progressTitle);
+          status.text = `PHP LSP: ${progressTitle} 0%`;
+          status.tooltip = String(value?.message ?? progressTitle);
+          status.show();
+          return;
+        }
+        if (kind === 'report') {
+          const pct = typeof value?.percentage === 'number' ? value.percentage : undefined;
+          const msg = typeof value?.message === 'string' ? value.message : 'Reindexing...';
+          status.text = pct !== undefined ? `PHP LSP: ${progressTitle} ${pct}%` : `PHP LSP: ${progressTitle}`;
+          status.tooltip = msg;
+          status.show();
+          return;
+        }
+        if (kind === 'end') {
+          const msg = typeof value?.message === 'string' ? value.message : 'Completed';
+          status.text = `PHP LSP: ${progressTitle} done`;
+          status.tooltip = msg;
+          status.show();
+          setTimeout(() => status.hide(), 5000);
+        }
+      } catch (error) {
+        ch.appendLine(`Failed to handle $/progress: ${error}`);
+      }
+    });
 
     client.start();
     return client;
@@ -211,7 +277,6 @@ export async function activate(context: vscode.ExtensionContext) {
         arguments: [uri, pos.line, pos.character, newNamespace],
       });
     } catch (error) {
-      ch.appendLine(`moveClass failed: ${error}`);
       vscode.window.showErrorMessage(`PHP LSP: Move Class failed: ${error}`);
       return;
     }
@@ -220,6 +285,27 @@ export async function activate(context: vscode.ExtensionContext) {
     if (!edit) {
       vscode.window.showInformationMessage('PHP LSP: Nothing to change');
       return;
+    }
+
+    const dirsToCleanup: string[] = [];
+    try {
+      const docChanges = Array.isArray(edit.documentChanges) ? edit.documentChanges : [];
+      for (const dc of docChanges) {
+        if (dc?.kind !== 'rename') {
+          continue;
+        }
+        const oldUriStr = typeof dc.oldUri === 'string' ? dc.oldUri : '';
+        if (oldUriStr.length === 0) {
+          continue;
+        }
+        const oldUri = vscode.Uri.parse(oldUriStr);
+        if (oldUri.scheme !== 'file') {
+          continue;
+        }
+        dirsToCleanup.push(path.dirname(oldUri.fsPath));
+      }
+    } catch (error) {
+      ch.appendLine(`Failed to collect dirsToCleanup: ${error}`);
     }
 
     const newPath = result?.newPath;
@@ -243,6 +329,15 @@ export async function activate(context: vscode.ExtensionContext) {
       ch.appendLine(`applyEdit failed: ${error}`);
       vscode.window.showErrorMessage(`PHP LSP: Failed to apply edit: ${error}`);
     }
+
+	try {
+		const unique = Array.from(new Set<string>(dirsToCleanup)).sort((a, b) => b.length - a.length);
+		for (const d of unique) {
+			await removeEmptyDirsUp(vscode.Uri.file(d), folder.uri);
+		}
+	} catch (error) {
+		ch.appendLine(`cleanup dirs failed: ${error}`);
+	}
   });
   context.subscriptions.push(moveClassDisposable);
 
@@ -305,6 +400,27 @@ export async function activate(context: vscode.ExtensionContext) {
       return;
     }
 
+	const dirsToCleanup: string[] = [];
+	try {
+		const docChanges = Array.isArray(edit.documentChanges) ? edit.documentChanges : [];
+		for (const dc of docChanges) {
+			if (dc?.kind !== 'rename') {
+				continue;
+			}
+			const oldUriStr = typeof dc.oldUri === 'string' ? dc.oldUri : '';
+			if (oldUriStr.length === 0) {
+				continue;
+			}
+			const oldUri = vscode.Uri.parse(oldUriStr);
+			if (oldUri.scheme !== 'file') {
+				continue;
+			}
+			dirsToCleanup.push(path.dirname(oldUri.fsPath));
+		}
+	} catch (error) {
+		ch.appendLine(`Failed to collect dirsToCleanup: ${error}`);
+	}
+
     try {
       const docChanges = Array.isArray(edit.documentChanges) ? edit.documentChanges : [];
       for (const dc of docChanges) {
@@ -333,6 +449,15 @@ export async function activate(context: vscode.ExtensionContext) {
       ch.appendLine(`applyEdit failed: ${error}`);
       vscode.window.showErrorMessage(`PHP LSP: Failed to apply edit: ${error}`);
     }
+
+	try {
+		const unique = Array.from(new Set<string>(dirsToCleanup)).sort((a, b) => b.length - a.length);
+		for (const d of unique) {
+			await removeEmptyDirsUp(vscode.Uri.file(d), folder.uri);
+		}
+	} catch (error) {
+		ch.appendLine(`cleanup dirs failed: ${error}`);
+	}
   });
   context.subscriptions.push(renameNamespaceDisposable);
 

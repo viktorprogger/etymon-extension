@@ -2,7 +2,7 @@
   "name": "php-lsp-client",
   "displayName": "PHP LSP Client",
   "description": "Minimal LSP client that runs a PHP LSP server in Docker",
-  "version": "0.0.19",
+  "version": "0.0.25",
   "publisher": "local",
   "engines": {
     "vscode": "^1.83.0"
