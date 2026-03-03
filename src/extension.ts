@@ -1,9 +1,61 @@
 import * as vscode from 'vscode';
-import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
+import * as cp from 'child_process';
+import { LanguageClient, LanguageClientOptions, ServerOptions, StreamInfo } from 'vscode-languageclient/node';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
 let client: LanguageClient | undefined;
+let serverProcess: cp.ChildProcess | undefined;
+let restartInProgress: Promise<void> | undefined;
+
+const killServerProcess = async (ch: vscode.OutputChannel): Promise<void> => {
+  const proc = serverProcess;
+  serverProcess = undefined;
+  if (!proc) {
+    return;
+  }
+
+  const pid = proc.pid;
+  if (!pid) {
+    try {
+      proc.kill('SIGTERM');
+    } catch (error) {
+      ch.appendLine(`Failed to kill server process: ${error}`);
+    }
+    return;
+  }
+
+  if (proc.killed) {
+    return;
+  }
+
+  ch.appendLine(`Killing PHP LSP server process PID=${pid}...`);
+  try {
+    proc.kill('SIGTERM');
+  } catch (error) {
+    ch.appendLine(`Failed to SIGTERM server process PID=${pid}: ${error}`);
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    const timeout = setTimeout(() => {
+      try {
+        if (!proc.killed) {
+          ch.appendLine(`Server process PID=${pid} did not exit in time; sending SIGKILL...`);
+          proc.kill('SIGKILL');
+        }
+      } catch (error) {
+        ch.appendLine(`Failed to SIGKILL server process PID=${pid}: ${error}`);
+      }
+      resolve();
+    }, 1500);
+
+    proc.once('exit', () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+  });
+};
 
 export async function activate(context: vscode.ExtensionContext) {
   const ch = vscode.window.createOutputChannel('PHP LSP Client');
@@ -50,10 +102,50 @@ export async function activate(context: vscode.ExtensionContext) {
     const bundledExeName = process.platform === 'win32' ? 'php-lsp.exe' : 'php-lsp';
     const bundledServerPath = context.asAbsolutePath(path.join('server', bundledExeName));
 
-    if (configuredServerPath.trim().length > 0) {
-      serverOptions = {
-        command: configuredServerPath,
+    const spawnServer = (command: string, args: string[] = [], options?: cp.SpawnOptions): (() => Promise<StreamInfo>) => {
+      return async () => {
+        if (serverProcess && !serverProcess.killed) {
+          try {
+            serverProcess.kill('SIGTERM');
+          } catch {
+          }
+        }
+
+        const proc = cp.spawn(command, args, {
+          ...options,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        serverProcess = proc;
+
+        proc.on('error', (error) => {
+          ch.appendLine(`PHP LSP server process error: ${error}`);
+        });
+        proc.stderr?.on('data', (chunk) => {
+          try {
+            ch.appendLine(String(chunk));
+          } catch {
+          }
+        });
+        proc.on('exit', (code, signal) => {
+          ch.appendLine(`PHP LSP server exited: code=${code} signal=${signal}`);
+          if (serverProcess === proc) {
+            serverProcess = undefined;
+          }
+        });
+
+        if (!proc.stdout || !proc.stdin) {
+          throw new Error('Failed to start PHP LSP server: stdio not available');
+        }
+
+        return {
+          reader: proc.stdout,
+          writer: proc.stdin,
+        };
       };
+    };
+
+    if (configuredServerPath.trim().length > 0) {
+      serverOptions = spawnServer(configuredServerPath);
       ch.appendLine(`Using configured serverPath: ${configuredServerPath}`);
     } else {
       try {
@@ -65,9 +157,7 @@ export async function activate(context: vscode.ExtensionContext) {
             ch.appendLine(`chmod failed for bundled server: ${error}`);
           }
         }
-        serverOptions = {
-          command: bundledServerPath,
-        };
+        serverOptions = spawnServer(bundledServerPath);
         ch.appendLine(`Using bundled server binary: ${bundledServerPath}`);
       } catch {
         const hardcodedRoot = '/home/viktor/projects/viktorprogger/php-lsp';
@@ -84,15 +174,14 @@ export async function activate(context: vscode.ExtensionContext) {
           return undefined;
         }
 
-        serverOptions = {
-          command: 'go',
-          args: ['run', './main.go'],
-          options: {
-            cwd: goRunRoot,
-          },
-        };
+        serverOptions = spawnServer('go', ['run', '.'], { cwd: goRunRoot });
         ch.appendLine(`Using go run with root: ${goRunRoot}`);
       }
+    }
+
+    if (!serverOptions) {
+      ch.appendLine('Server not started: serverOptions is not set');
+      return undefined;
     }
 
     const clientOptions: LanguageClientOptions = {
@@ -148,6 +237,36 @@ export async function activate(context: vscode.ExtensionContext) {
     client.start();
     return client;
   };
+
+  const restartDisposable = vscode.commands.registerCommand('php-lsp.restartServer', async () => {
+    if (restartInProgress) {
+      await restartInProgress;
+      return;
+    }
+
+    restartInProgress = (async () => {
+      ch.appendLine('Restarting PHP LSP server...');
+      try {
+        if (client) {
+          try {
+            await client.stop();
+          } catch (error) {
+            ch.appendLine(`Failed to stop LanguageClient: ${error}`);
+          }
+        }
+
+        await killServerProcess(ch);
+
+        client = undefined;
+        await startClient();
+      } finally {
+        restartInProgress = undefined;
+      }
+    })();
+
+    await restartInProgress;
+  });
+  context.subscriptions.push(restartDisposable);
 
   const showReferencesDisposable = vscode.commands.registerCommand(
     'php-lsp.showReferences',
@@ -367,4 +486,7 @@ export async function deactivate() {
   if (client) {
     await client.stop();
   }
+
+  const ch = vscode.window.createOutputChannel('PHP LSP Client');
+  await killServerProcess(ch);
 }
