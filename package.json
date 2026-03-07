@@ -1,55 +1,99 @@
 {
-  "name": "php-lsp-client",
-  "displayName": "PHP LSP Client",
-  "description": "Minimal LSP client that runs a PHP LSP server in Docker",
-  "version": "0.0.31",
-  "publisher": "local",
+  "name": "etymon",
+  "displayName": "Etymon",
+  "description": "Etymon PHP language server client for VS Code",
+  "version": "0.1.2",
+  "publisher": "viktorprogger",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/viktorprogger/php-lsp-extension.git"
+  },
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/viktorprogger/php-lsp-extension/issues"
+  },
+  "homepage": "https://github.com/viktorprogger/php-lsp-extension",
   "engines": {
     "vscode": "^1.83.0"
   },
   "categories": [
-    "Other"
+    "Programming Languages"
+  ],
+  "keywords": [
+    "php",
+    "lsp",
+    "etymon"
   ],
   "activationEvents": [
     "workspaceContains:**/*.php",
     "onLanguage:php",
-    "onCommand:php-lsp.restartServer",
-    "onCommand:php-lsp.reindexProject",
-    "onCommand:php-lsp.moveClass",
-    "onCommand:php-lsp.renameNamespace"
+    "onCommand:etymon.restartServer",
+    "onCommand:etymon.reindexProject",
+    "onCommand:etymon.moveClass",
+    "onCommand:etymon.renameNamespace"
   ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
-        "command": "php-lsp.restartServer",
-        "title": "PHP LSP: Restart Server"
+        "command": "etymon.restartServer",
+        "title": "Etymon: Restart Server"
       },
       {
-        "command": "php-lsp.reindexProject",
-        "title": "PHP LSP: Reindex Project"
+        "command": "etymon.reindexProject",
+        "title": "Etymon: Reindex Project"
       },
       {
-        "command": "php-lsp.moveClass",
-        "title": "PHP LSP: Move Class"
+        "command": "etymon.moveClass",
+        "title": "Etymon: Move Class"
       },
       {
-        "command": "php-lsp.renameNamespace",
-        "title": "PHP LSP: Rename Namespace"
+        "command": "etymon.renameNamespace",
+        "title": "Etymon: Rename Namespace"
+      },
+      {
+        "command": "etymon.updateServerNow",
+        "title": "Etymon: Update Server Now"
+      },
+      {
+        "command": "etymon.showServerStatus",
+        "title": "Etymon: Show Server Status"
       }
     ],
     "configuration": {
-      "title": "PHP LSP Client",
+      "title": "Etymon",
       "properties": {
-        "php-lsp.serverPath": {
+        "etymon.serverPath": {
           "type": "string",
           "default": "",
-          "description": "Path to php-lsp server binary. If empty, the extension tries bundled server/php-lsp, then falls back to go run using php-lsp.serverRoot."
+          "description": "Path to Etymon server binary. If empty, the extension tries the dev go run override, then this path, then downloads the latest release binary."
         },
-        "php-lsp.serverRoot": {
+        "etymon.serverRoot": {
           "type": "string",
           "default": "",
-          "description": "Path to php-lsp-go server sources (used as cwd for go run ./main.go)"
+          "description": "Optional path to Etymon Go sources (used as cwd for go run ./main.go)."
+        },
+        "etymon.server.autoUpdate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Silently download the latest stable Etymon server when available."
+        },
+        "etymon.server.channel": {
+          "type": "string",
+          "enum": ["stable"],
+          "default": "stable",
+          "description": "Server update channel. Only stable is supported for now."
+        },
+        "etymon.server.version": {
+          "type": "string",
+          "default": "",
+          "description": "Specific Etymon server version to use. Leave empty to track the latest stable release tag."
+        },
+        "etymon.server.githubRepo": {
+          "type": "string",
+          "default": "viktorprogger/etymon",
+          "description": "GitHub repository that hosts Etymon server releases."
         }
       }
     }
@@ -58,16 +102,20 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "build-server": "node -e \"const cp=require('child_process'); const path=require('path'); const serverRoot=process.env.PHP_LSP_SERVER_ROOT||path.resolve(__dirname,'..','php-lsp'); const outDir=path.resolve(__dirname,'server'); const exe=process.platform==='win32'?'php-lsp.exe':'php-lsp'; const out=path.join(outDir,exe); cp.execSync('go build -o '+JSON.stringify(out)+' .',{cwd:serverRoot,stdio:'inherit'});\"",
-    "package": "vsce package --allow-missing-repository --skip-license"
+    "test": "npm run compile && node --test out/test/**/*.js",
+    "package": "vsce package"
   },
   "devDependencies": {
+    "@types/extract-zip": "^2.0.2",
     "@types/node": "^18.19.0",
+    "@types/tar": "^6.1.13",
     "@types/vscode": "^1.83.0",
     "@vscode/vsce": "^3.7.1",
     "typescript": "^5.3.3"
   },
   "dependencies": {
+    "extract-zip": "^2.0.1",
+    "tar": "^6.2.0",
     "vscode-languageclient": "^9.0.1",
     "vscode-languageserver-protocol": "^3.17.5"
   }

@@ -1,0 +1,69 @@
+import * as https from 'https';
+import { IncomingMessage } from 'http';
+import { GitHubRelease } from './types';
+
+const makeRequest = (urlString: string, headers: Record<string, string>, redirect = 0): Promise<IncomingMessage> => {
+  return new Promise((resolve, reject) => {
+    const urlObject = new URL(urlString);
+    const req = https.get(
+      {
+        protocol: urlObject.protocol,
+        hostname: urlObject.hostname,
+        path: urlObject.pathname + urlObject.search,
+        headers,
+      },
+      (res) => {
+        const statusCode = res.statusCode ?? 0;
+        if ([301, 302, 303, 307, 308].includes(statusCode) && res.headers.location && redirect < 5) {
+          res.resume();
+          const next = new URL(res.headers.location, urlString).toString();
+          makeRequest(next, headers, redirect + 1).then(resolve, reject);
+          return;
+        }
+        if (statusCode < 200 || statusCode >= 300) {
+          res.resume();
+          reject(new Error(`Request failed: ${statusCode} ${res.statusMessage ?? ''}`));
+          return;
+        }
+        resolve(res);
+      },
+    );
+    req.on('error', reject);
+  });
+};
+
+export const fetchJson = async <T>(url: string): Promise<T> => {
+  const headers = {
+    'User-Agent': 'etymon-vscode-extension',
+    Accept: 'application/vnd.github+json',
+  };
+  const res = await makeRequest(url, headers);
+  const chunks: Buffer[] = [];
+  for await (const chunk of res) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+};
+
+export const fetchRelease = async (repo: string, desiredTag: string | undefined): Promise<GitHubRelease> => {
+  const base = `https://api.github.com/repos/${repo}/releases`;
+  if (desiredTag && desiredTag.length > 0) {
+    return await fetchJson<GitHubRelease>(`${base}/tags/${desiredTag}`);
+  }
+  return await fetchJson<GitHubRelease>(`${base}/latest`);
+};
+
+export const downloadToFile = async (url: string, destination: string): Promise<void> => {
+  const headers = {
+    'User-Agent': 'etymon-vscode-extension',
+    Accept: 'application/octet-stream',
+  };
+  const res = await makeRequest(url, headers);
+  const { createWriteStream } = await import('fs');
+  const { pipeline } = await import('stream/promises');
+  const fs = await import('fs/promises');
+  const path = await import('path');
+
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  await pipeline(res, createWriteStream(destination));
+};

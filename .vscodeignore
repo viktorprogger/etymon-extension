@@ -1,8 +1,14 @@
 .vscode/**
 .windsurf/**
+.github/**
 src/**
+node_modules/**
 *.vsix
 .php-lsp.db
 out/**/*.map
+icon.svg
+test*.php
+tsconfig.json
+.gitignore
 
-!server/**
+server/**

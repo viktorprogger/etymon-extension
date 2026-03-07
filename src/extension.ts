@@ -3,10 +3,17 @@ import * as cp from 'child_process';
 import { LanguageClient, LanguageClientOptions, ServerOptions, StreamInfo } from 'vscode-languageclient/node';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { ensureDownloadedBinary } from './server/downloadedBinary';
+import { hardcodedDevRoot } from './server/platform';
+import { getDownloadedServerStatus, maybeStartBackgroundUpdate, resolveServerBlocking, ResolveServerConfig } from './server/resolveServer';
+import { ResolvedServer } from './server/types';
 
 let client: LanguageClient | undefined;
 let serverProcess: cp.ChildProcess | undefined;
 let restartInProgress: Promise<void> | undefined;
+let outputChannel: vscode.OutputChannel | undefined;
+
+let lastResolvedServer: ResolvedServer | undefined;
 
 const killServerProcess = async (ch: vscode.OutputChannel): Promise<void> => {
   const proc = serverProcess;
@@ -29,7 +36,7 @@ const killServerProcess = async (ch: vscode.OutputChannel): Promise<void> => {
     return;
   }
 
-  ch.appendLine(`Killing PHP LSP server process PID=${pid}...`);
+  ch.appendLine(`Killing Etymon server process PID=${pid}...`);
   try {
     proc.kill('SIGTERM');
   } catch (error) {
@@ -58,14 +65,15 @@ const killServerProcess = async (ch: vscode.OutputChannel): Promise<void> => {
 };
 
 export async function activate(context: vscode.ExtensionContext) {
-  const ch = vscode.window.createOutputChannel('PHP LSP Client');
+  const ch = vscode.window.createOutputChannel('Etymon Client');
+  outputChannel = ch;
   context.subscriptions.push(ch);
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
-  status.name = 'PHP LSP';
-  status.text = 'PHP LSP';
-  status.tooltip = 'PHP LSP';
-  status.command = 'php-lsp.reindexProject';
+  status.name = 'Etymon';
+  status.text = 'Etymon';
+  status.tooltip = 'Etymon';
+  status.command = 'etymon.reindexProject';
   status.hide();
   context.subscriptions.push(status);
 
@@ -76,31 +84,33 @@ export async function activate(context: vscode.ExtensionContext) {
 
   let progressTitle = 'Indexing PHP project';
 
+  const storageUri = context.globalStorageUri ?? context.storageUri;
+  if (!storageUri) {
+    ch.appendLine('Server not started: no storageUri/globalStorageUri available');
+    return;
+  }
+
   const startClient = async (): Promise<LanguageClient | undefined> => {
     if (client?.isRunning()) {
       return client;
     }
 
-    const cfg = vscode.workspace.getConfiguration('php-lsp');
-    const serverRoot = cfg.get<string>('serverRoot') ?? '';
-    const configuredServerPath = cfg.get<string>('serverPath') ?? '';
+    const cfg = vscode.workspace.getConfiguration('etymon');
+    const serverRoot = cfg.get<string>('serverRoot')?.trim() ?? '';
+    const configuredServerPath = cfg.get<string>('serverPath')?.trim() ?? '';
+    const autoUpdate = cfg.get<boolean>('server.autoUpdate') ?? true;
+    const pinnedVersionRaw = cfg.get<string>('server.version')?.trim() ?? '';
+    const repo = cfg.get<string>('server.githubRepo')?.trim() ?? '';
+    const channel = (cfg.get<string>('server.channel')?.trim() || 'stable') as 'stable';
 
     const hasPhp = (await vscode.workspace.findFiles('**/*.php', '{**/vendor/**,**/.git/**}', 1)).length > 0;
     if (!hasPhp) {
       ch.appendLine('Server not started: workspace contains no PHP files');
       return undefined;
     }
-
-    const storageUri = context.storageUri ?? context.globalStorageUri;
-    if (!storageUri) {
-      ch.appendLine('Server not started: no storageUri/globalStorageUri available');
-      return undefined;
-    }
-    const dbUri = vscode.Uri.joinPath(storageUri, 'php-lsp.db');
+    const dbUri = vscode.Uri.joinPath(storageUri, 'etymon.db');
 
     let serverOptions: ServerOptions | undefined;
-    const bundledExeName = process.platform === 'win32' ? 'php-lsp.exe' : 'php-lsp';
-    const bundledServerPath = context.asAbsolutePath(path.join('server', bundledExeName));
 
     const spawnServer = (command: string, args: string[] = [], options?: cp.SpawnOptions): (() => Promise<StreamInfo>) => {
       return async () => {
@@ -118,7 +128,7 @@ export async function activate(context: vscode.ExtensionContext) {
         serverProcess = proc;
 
         proc.on('error', (error) => {
-          ch.appendLine(`PHP LSP server process error: ${error}`);
+          ch.appendLine(`Etymon server process error: ${error}`);
         });
         proc.stderr?.on('data', (chunk) => {
           try {
@@ -127,14 +137,14 @@ export async function activate(context: vscode.ExtensionContext) {
           }
         });
         proc.on('exit', (code, signal) => {
-          ch.appendLine(`PHP LSP server exited: code=${code} signal=${signal}`);
+          ch.appendLine(`Etymon server exited: code=${code} signal=${signal}`);
           if (serverProcess === proc) {
             serverProcess = undefined;
           }
         });
 
         if (!proc.stdout || !proc.stdin) {
-          throw new Error('Failed to start PHP LSP server: stdio not available');
+          throw new Error('Failed to start Etymon server: stdio not available');
         }
 
         return {
@@ -144,40 +154,25 @@ export async function activate(context: vscode.ExtensionContext) {
       };
     };
 
-    if (configuredServerPath.trim().length > 0) {
-      serverOptions = spawnServer(configuredServerPath);
-      ch.appendLine(`Using configured serverPath: ${configuredServerPath}`);
-    } else {
-      try {
-        await fs.access(bundledServerPath);
-        if (process.platform !== 'win32') {
-          try {
-            await fs.chmod(bundledServerPath, 0o755);
-          } catch (error) {
-            ch.appendLine(`chmod failed for bundled server: ${error}`);
-          }
-        }
-        serverOptions = spawnServer(bundledServerPath);
-        ch.appendLine(`Using bundled server binary: ${bundledServerPath}`);
-      } catch {
-        const hardcodedRoot = '/home/viktor/projects/viktorprogger/php-lsp';
-        const goRunRoot = serverRoot.trim().length > 0 ? serverRoot : hardcodedRoot;
+    const resolverCfg: ResolveServerConfig = {
+      serverRoot,
+      serverPath: configuredServerPath,
+      globalStorageFsPath: storageUri.fsPath,
+      autoUpdate,
+      pinnedVersion: pinnedVersionRaw,
+      repo,
+      channel,
+    };
 
-        try {
-          await fs.access(path.join(goRunRoot, 'main.go'));
-          await fs.access(path.join(goRunRoot, 'go.mod'));
-        } catch {
-          vscode.window.showErrorMessage(
-            `PHP LSP: server binary not found and Go sources not found at ${goRunRoot}. Configure php-lsp.serverPath or ensure Go sources exist.`,
-          );
-          ch.appendLine(`Server not started: no serverPath, no bundled binary, and Go sources not found at ${goRunRoot}`);
-          return undefined;
-        }
-
-        serverOptions = spawnServer('go', ['run', '.'], { cwd: goRunRoot });
-        ch.appendLine(`Using go run with root: ${goRunRoot}`);
-      }
+    const resolved = await resolveServerBlocking(resolverCfg, (msg) => ch.appendLine(msg));
+    if (!resolved) {
+      vscode.window.showErrorMessage('Etymon: failed to resolve server binary');
+      return undefined;
     }
+    lastResolvedServer = resolved;
+
+    const spawnCwd = resolved.cwd ? { cwd: resolved.cwd } : undefined;
+    serverOptions = spawnServer(resolved.command, resolved.args, spawnCwd);
 
     if (!serverOptions) {
       ch.appendLine('Server not started: serverOptions is not set');
@@ -194,14 +189,14 @@ export async function activate(context: vscode.ExtensionContext) {
       traceOutputChannel: ch,
     };
 
-    ch.appendLine(`Starting PHP LSP with workspace root: ${folder.uri.fsPath}`);
-    client = new LanguageClient('php-lsp', 'PHP LSP', serverOptions, clientOptions);
+    ch.appendLine(`Starting Etymon with workspace root: ${folder.uri.fsPath}`);
+    client = new LanguageClient('etymon', 'Etymon', serverOptions, clientOptions);
     context.subscriptions.push(client);
 
     client.onNotification('$/progress', (params: any) => {
       try {
         const token = params?.token?.value ?? params?.token;
-        if (token !== 'php-lsp-index') {
+        if (token !== 'etymon-index') {
           return;
         }
 
@@ -209,7 +204,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const kind = value?.kind;
         if (kind === 'begin') {
           progressTitle = String(value?.title ?? progressTitle);
-          status.text = `PHP LSP: ${progressTitle} 0%`;
+          status.text = `Etymon: ${progressTitle} 0%`;
           status.tooltip = String(value?.message ?? progressTitle);
           status.show();
           return;
@@ -217,14 +212,14 @@ export async function activate(context: vscode.ExtensionContext) {
         if (kind === 'report') {
           const pct = typeof value?.percentage === 'number' ? value.percentage : undefined;
           const msg = typeof value?.message === 'string' ? value.message : 'Reindexing...';
-          status.text = pct !== undefined ? `PHP LSP: ${progressTitle} ${pct}%` : `PHP LSP: ${progressTitle}`;
+          status.text = pct !== undefined ? `Etymon: ${progressTitle} ${pct}%` : `Etymon: ${progressTitle}`;
           status.tooltip = msg;
           status.show();
           return;
         }
         if (kind === 'end') {
           const msg = typeof value?.message === 'string' ? value.message : 'Completed';
-          status.text = `PHP LSP: ${progressTitle} done`;
+          status.text = `Etymon: ${progressTitle} done`;
           status.tooltip = msg;
           status.show();
           setTimeout(() => status.hide(), 300);
@@ -235,17 +230,29 @@ export async function activate(context: vscode.ExtensionContext) {
     });
 
     client.start();
+
+    setTimeout(() => {
+      void maybeStartBackgroundUpdate(
+        resolverCfg,
+        (msg) => ch.appendLine(msg),
+        (version) => {
+          ch.appendLine(`Server updated to ${version ?? 'unknown version'}; restarting...`);
+          void vscode.commands.executeCommand('etymon.restartServer');
+        },
+      );
+    }, 0);
+
     return client;
   };
 
-  const restartDisposable = vscode.commands.registerCommand('php-lsp.restartServer', async () => {
+  const restartDisposable = vscode.commands.registerCommand('etymon.restartServer', async () => {
     if (restartInProgress) {
       await restartInProgress;
       return;
     }
 
     restartInProgress = (async () => {
-      ch.appendLine('Restarting PHP LSP server...');
+      ch.appendLine('Restarting Etymon server...');
       try {
         if (client) {
           try {
@@ -269,7 +276,7 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(restartDisposable);
 
   const showReferencesDisposable = vscode.commands.registerCommand(
-    'php-lsp.showReferences',
+    'etymon.showReferences',
     (
       uriString: string,
       pos: { line: number; character: number },
@@ -295,17 +302,17 @@ export async function activate(context: vscode.ExtensionContext) {
 
   let reindexDisposable: vscode.Disposable | undefined;
   try {
-    reindexDisposable = vscode.commands.registerCommand('php-lsp.reindexProject', async () => {
+    reindexDisposable = vscode.commands.registerCommand('etymon.reindexProject', async () => {
       const started = await startClient();
       if (!started?.isRunning()) {
-        vscode.window.showErrorMessage('PHP LSP server is not running');
+        vscode.window.showErrorMessage('Etymon server is not running');
         return;
       }
 
       try {
         ch.appendLine('Executing reindex command...');
         await started.sendRequest('workspace/executeCommand', {
-          command: 'php-lsp.internal.reindexProject',
+          command: 'etymon.internal.reindexProject',
         });
       } catch (error) {
         ch.appendLine(`Reindex command failed: ${error}`);
@@ -313,13 +320,13 @@ export async function activate(context: vscode.ExtensionContext) {
       }
     });
   } catch (error) {
-    ch.appendLine(`Failed to register command php-lsp.reindexProject: ${error}`);
+    ch.appendLine(`Failed to register command etymon.reindexProject: ${error}`);
   }
   if (reindexDisposable) {
     context.subscriptions.push(reindexDisposable);
   }
 
-  const moveClassDisposable = vscode.commands.registerCommand('php-lsp.moveClass', async () => {
+  const moveClassDisposable = vscode.commands.registerCommand('etymon.moveClass', async () => {
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
       return;
@@ -327,7 +334,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     const started = await startClient();
     if (!started?.isRunning()) {
-      vscode.window.showErrorMessage('PHP LSP server is not running');
+      vscode.window.showErrorMessage('Etymon server is not running');
       return;
     }
 
@@ -337,17 +344,17 @@ export async function activate(context: vscode.ExtensionContext) {
     let info: any;
     try {
       info = await started.sendRequest('workspace/executeCommand', {
-        command: 'php-lsp.internal.getMoveClassInfo',
+        command: 'etymon.internal.getMoveClassInfo',
         arguments: [uri, pos.line, pos.character],
       });
     } catch (error) {
       ch.appendLine(`getMoveClassInfo failed: ${error}`);
-      vscode.window.showErrorMessage(`PHP LSP: Move Class failed: ${error}`);
+      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${error}`);
       return;
     }
 
     if (!info?.currentNamespace || !info?.fullName) {
-      vscode.window.showInformationMessage('PHP LSP: Move Class is not available for this symbol');
+      vscode.window.showInformationMessage('Etymon: Move Class is not available for this symbol');
       return;
     }
 
@@ -372,38 +379,38 @@ export async function activate(context: vscode.ExtensionContext) {
     let result: any;
     try {
       result = await started.sendRequest('workspace/executeCommand', {
-        command: 'php-lsp.internal.moveClass',
+        command: 'etymon.internal.moveClass',
         arguments: [uri, pos.line, pos.character, newNamespace],
       });
     } catch (error) {
-      vscode.window.showErrorMessage(`PHP LSP: Move Class failed: ${error}`);
+      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${error}`);
       return;
     }
 
     const edit = result?.workspaceEdit;
     if (!edit) {
-      vscode.window.showInformationMessage('PHP LSP: Nothing to change');
+      vscode.window.showInformationMessage('Etymon: Nothing to change');
       return;
     }
 
     try {
       const vsEdit = await started.protocol2CodeConverter.asWorkspaceEdit(edit);
       if (!vsEdit) {
-        vscode.window.showErrorMessage('PHP LSP: Failed to convert workspace edit');
+        vscode.window.showErrorMessage('Etymon: Failed to convert workspace edit');
         return;
       }
       const success = await vscode.workspace.applyEdit(vsEdit);
       if (!success) {
-        vscode.window.showErrorMessage('PHP LSP: Failed to apply workspace edit');
+        vscode.window.showErrorMessage('Etymon: Failed to apply workspace edit');
       }
     } catch (error) {
       ch.appendLine(`applyEdit failed: ${error}`);
-      vscode.window.showErrorMessage(`PHP LSP: Failed to apply edit: ${error}`);
+      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${error}`);
     }
   });
   context.subscriptions.push(moveClassDisposable);
 
-  const renameNamespaceDisposable = vscode.commands.registerCommand('php-lsp.renameNamespace', async () => {
+  const renameNamespaceDisposable = vscode.commands.registerCommand('etymon.renameNamespace', async () => {
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
       return;
@@ -411,7 +418,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     const started = await startClient();
     if (!started?.isRunning()) {
-      vscode.window.showErrorMessage('PHP LSP server is not running');
+      vscode.window.showErrorMessage('Etymon server is not running');
       return;
     }
 
@@ -419,10 +426,10 @@ export async function activate(context: vscode.ExtensionContext) {
     const pos = editor.selection.active;
 
     const docText = editor.document.getText();
-    const m = docText.match(/^\s*namespace\s+([^;{]+)[;{]/m);
+    const m = docText.match(/^[\s\t]*namespace\s+([^;{]+)[;{]/m);
     const currentNamespace = m?.[1]?.trim() ?? '';
     if (!currentNamespace) {
-      vscode.window.showInformationMessage('PHP LSP: Rename Namespace is not available for this file');
+      vscode.window.showInformationMessage('Etymon: Rename Namespace is not available for this file');
       return;
     }
 
@@ -447,37 +454,102 @@ export async function activate(context: vscode.ExtensionContext) {
     let result: any;
     try {
       result = await started.sendRequest('workspace/executeCommand', {
-        command: 'php-lsp.internal.renameNamespace',
+        command: 'etymon.internal.renameNamespace',
         arguments: [uri, pos.line, pos.character, newNamespace],
       });
     } catch (error) {
       ch.appendLine(`renameNamespace failed: ${error}`);
-      vscode.window.showErrorMessage(`PHP LSP: Rename Namespace failed: ${error}`);
+      vscode.window.showErrorMessage(`Etymon: Rename Namespace failed: ${error}`);
       return;
     }
 
     const edit = result?.workspaceEdit;
     if (!edit) {
-      vscode.window.showInformationMessage('PHP LSP: Nothing to change');
+      vscode.window.showInformationMessage('Etymon: Nothing to change');
       return;
     }
 
     try {
       const vsEdit = await started.protocol2CodeConverter.asWorkspaceEdit(edit);
       if (!vsEdit) {
-        vscode.window.showErrorMessage('PHP LSP: Failed to convert workspace edit');
+        vscode.window.showErrorMessage('Etymon: Failed to convert workspace edit');
         return;
       }
       const success = await vscode.workspace.applyEdit(vsEdit);
       if (!success) {
-        vscode.window.showErrorMessage('PHP LSP: Failed to apply workspace edit');
+        vscode.window.showErrorMessage('Etymon: Failed to apply workspace edit');
       }
     } catch (error) {
       ch.appendLine(`applyEdit failed: ${error}`);
-      vscode.window.showErrorMessage(`PHP LSP: Failed to apply edit: ${error}`);
+      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${error}`);
     }
   });
   context.subscriptions.push(renameNamespaceDisposable);
+
+  const updateServerNowDisposable = vscode.commands.registerCommand('etymon.updateServerNow', async () => {
+    const cfg = vscode.workspace.getConfiguration('etymon');
+    const autoUpdate = cfg.get<boolean>('server.autoUpdate') ?? true;
+    const pinnedVersionRaw = cfg.get<string>('server.version')?.trim() ?? '';
+    const repo = cfg.get<string>('server.githubRepo')?.trim() ?? '';
+    const channel = (cfg.get<string>('server.channel')?.trim() || 'stable') as 'stable';
+
+    const before = await getDownloadedServerStatus(storageUri.fsPath);
+
+    const ensured = await ensureDownloadedBinary(
+      storageUri.fsPath,
+      {
+        autoUpdate,
+        pinnedVersion: pinnedVersionRaw,
+        repo,
+        channel,
+      },
+      (msg) => ch.appendLine(msg),
+      'blocking',
+    );
+
+    if (!ensured) {
+      vscode.window.showErrorMessage('Etymon: server update failed');
+      return;
+    }
+
+    const after = await getDownloadedServerStatus(storageUri.fsPath);
+    if (before.version !== after.version) {
+      await vscode.commands.executeCommand('etymon.restartServer');
+      vscode.window.showInformationMessage(`Etymon: server updated to ${after.version ?? 'unknown'}`);
+      return;
+    }
+
+    vscode.window.showInformationMessage('Etymon: server is already up to date');
+  });
+  context.subscriptions.push(updateServerNowDisposable);
+
+  const showServerStatusDisposable = vscode.commands.registerCommand('etymon.showServerStatus', async () => {
+    const statusLines: string[] = [];
+    const current = await getDownloadedServerStatus(storageUri.fsPath);
+    if (lastResolvedServer) {
+      statusLines.push(`Active source: ${lastResolvedServer.source}`);
+      if (lastResolvedServer.path) {
+        statusLines.push(`Path: ${lastResolvedServer.path}`);
+      }
+      if (lastResolvedServer.cwd) {
+        statusLines.push(`Cwd: ${lastResolvedServer.cwd}`);
+      }
+      if (lastResolvedServer.version) {
+        statusLines.push(`Version: ${lastResolvedServer.version}`);
+      }
+    } else {
+      statusLines.push('Active source: (not started yet)');
+    }
+
+    statusLines.push('');
+    statusLines.push(`Downloaded current: ${current.binaryPath ?? '(none)'}`);
+    statusLines.push(`Downloaded version: ${current.version ?? '(unknown)'}`);
+    statusLines.push('');
+    statusLines.push(`Dev override root: ${hardcodedDevRoot()}`);
+
+    vscode.window.showInformationMessage(statusLines.join('\n'));
+  });
+  context.subscriptions.push(showServerStatusDisposable);
 
   await startClient();
 }
@@ -487,6 +559,8 @@ export async function deactivate() {
     await client.stop();
   }
 
-  const ch = vscode.window.createOutputChannel('PHP LSP Client');
-  await killServerProcess(ch);
+  if (!outputChannel) {
+    outputChannel = vscode.window.createOutputChannel('Etymon Client');
+  }
+  await killServerProcess(outputChannel);
 }
