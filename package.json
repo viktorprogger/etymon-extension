@@ -2,7 +2,7 @@
   "name": "etymon",
   "displayName": "Etymon",
   "description": "Etymon PHP language server client for VS Code",
-  "version": "0.1.2",
+  "version": "0.1.9",
   "publisher": "viktorprogger",
   "icon": "icon.png",
   "repository": {
@@ -27,11 +27,7 @@
   ],
   "activationEvents": [
     "workspaceContains:**/*.php",
-    "onLanguage:php",
-    "onCommand:etymon.restartServer",
-    "onCommand:etymon.reindexProject",
-    "onCommand:etymon.moveClass",
-    "onCommand:etymon.renameNamespace"
+    "onLanguage:php"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -84,6 +80,12 @@
           "enum": ["stable"],
           "default": "stable",
           "description": "Server update channel. Only stable is supported for now."
+        },
+        "etymon.multiRootMode": {
+          "type": "string",
+          "enum": ["perFolder", "shared"],
+          "default": "perFolder",
+          "description": "Multi-root workspace mode. 'perFolder': separate LSP process and index per folder (default). 'shared': single LSP process with combined index for all folders."
         },
         "etymon.server.version": {
           "type": "string",

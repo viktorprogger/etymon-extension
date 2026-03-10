@@ -2,7 +2,6 @@
 .windsurf/**
 .github/**
 src/**
-node_modules/**
 *.vsix
 .php-lsp.db
 out/**/*.map
@@ -10,5 +9,7 @@ icon.svg
 test*.php
 tsconfig.json
 .gitignore
-
 server/**
+node_modules/@types/**
+node_modules/@vscode/vsce/**
+node_modules/typescript/**
