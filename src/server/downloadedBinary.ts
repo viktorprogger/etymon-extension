@@ -116,9 +116,12 @@ const ensureInstalledRelease = async (
     throw new Error('Extracted binary not found');
   }
 
-  await fs.copyFile(locatedBinary, installBinaryPath);
+  // Extract directly to current path to avoid double copy
+  const paths = getStoragePaths(globalStorageFsPath, platform.platformKey, platform.binaryName);
+  await fs.mkdir(paths.platformCurrentDir, { recursive: true });
+  await fs.copyFile(locatedBinary, paths.currentBinaryPath);
   if (process.platform !== 'win32') {
-    await fs.chmod(installBinaryPath, 0o755);
+    await fs.chmod(paths.currentBinaryPath, 0o755);
   }
 
   const metadata: InstallMetadata = {
@@ -131,13 +134,13 @@ const ensureInstalledRelease = async (
     tag: release.tag_name,
   };
 
-  await writeInstallMetadata(installMetadataPath, metadata);
+  await writeInstallMetadata(paths.currentMetadataPath, metadata);
 
   await fs.rm(archivePath, { force: true });
   await fs.rm(checksumsPath, { force: true });
   await fs.rm(extractDir, { recursive: true, force: true });
 
-  return { binaryPath: installBinaryPath, metadata };
+  return { binaryPath: paths.currentBinaryPath, metadata };
 };
 
 export const getCurrentDownloadedBinary = async (globalStorageFsPath: string): Promise<{ binaryPath?: string; metadata?: InstallMetadata }> => {
@@ -153,19 +156,8 @@ export const getCurrentDownloadedBinary = async (globalStorageFsPath: string): P
 };
 
 const activateInstalledAsCurrent = async (globalStorageFsPath: string, installedBinaryPath: string, metadata: InstallMetadata): Promise<void> => {
-  const platform = getPlatformInfo();
-  const paths = getStoragePaths(globalStorageFsPath, platform.platformKey, platform.binaryName);
-
-  const tmpPath = paths.currentBinaryPath + '.tmp';
-
-  await fs.mkdir(paths.platformCurrentDir, { recursive: true });
-  await fs.copyFile(installedBinaryPath, tmpPath);
-  if (process.platform !== 'win32') {
-    await fs.chmod(tmpPath, 0o755);
-  }
-
-  await fs.rename(tmpPath, paths.currentBinaryPath);
-  await writeInstallMetadata(paths.currentMetadataPath, metadata);
+  // This function is no longer needed since we install directly to current path
+  // Keeping for backward compatibility but doing nothing
 };
 
 export const ensureDownloadedBinary = async (

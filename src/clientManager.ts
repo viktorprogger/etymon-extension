@@ -280,6 +280,14 @@ export class ClientManager {
 
   private setupProgressHandling(client: LanguageClient, folderName: string): void {
     let progressTitle = 'Indexing PHP project';
+    let progressTimeout: NodeJS.Timeout | undefined;
+
+    const debouncedUpdate = (updateFn: () => void) => {
+      if (progressTimeout) {
+        clearTimeout(progressTimeout);
+      }
+      progressTimeout = setTimeout(updateFn, 150);
+    };
 
     client.onNotification('$/progress', (params: any) => {
       try {
@@ -292,21 +300,29 @@ export class ClientManager {
         const kind = value?.kind;
         if (kind === 'begin') {
           progressTitle = String(value?.title ?? progressTitle);
-          this.statusBar.text = `Etymon (${folderName}): ${progressTitle} 0%`;
-          this.statusBar.tooltip = String(value?.message ?? progressTitle);
-          this.statusBar.show();
+          debouncedUpdate(() => {
+            this.statusBar.text = `Etymon (${folderName}): ${progressTitle} 0%`;
+            this.statusBar.tooltip = String(value?.message ?? progressTitle);
+            this.statusBar.show();
+          });
           return;
         }
         if (kind === 'report') {
           const pct = typeof value?.percentage === 'number' ? value.percentage : undefined;
           const msg = typeof value?.message === 'string' ? value.message : 'Reindexing...';
-          this.statusBar.text = pct !== undefined ? `Etymon (${folderName}): ${progressTitle} ${pct}%` : `Etymon (${folderName}): ${progressTitle}`;
-          this.statusBar.tooltip = msg;
-          this.statusBar.show();
+          debouncedUpdate(() => {
+            this.statusBar.text = pct !== undefined ? `Etymon (${folderName}): ${progressTitle} ${pct}%` : `Etymon (${folderName}): ${progressTitle}`;
+            this.statusBar.tooltip = msg;
+            this.statusBar.show();
+          });
           return;
         }
         if (kind === 'end') {
           const msg = typeof value?.message === 'string' ? value.message : 'Completed';
+          if (progressTimeout) {
+            clearTimeout(progressTimeout);
+            progressTimeout = undefined;
+          }
           this.statusBar.text = `Etymon (${folderName}): ${progressTitle} done`;
           this.statusBar.tooltip = msg;
           this.statusBar.show();

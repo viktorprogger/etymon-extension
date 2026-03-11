@@ -2,6 +2,38 @@ import * as https from 'https';
 import { IncomingMessage } from 'http';
 import { GitHubRelease } from './types';
 
+interface CacheEntry {
+  data: GitHubRelease;
+  timestamp: number;
+  expiresAt: number;
+}
+
+const releaseCache = new Map<string, CacheEntry>();
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+const getCachedRelease = (cacheKey: string): GitHubRelease | null => {
+  const entry = releaseCache.get(cacheKey);
+  if (!entry) {
+    return null;
+  }
+  
+  if (Date.now() > entry.expiresAt) {
+    releaseCache.delete(cacheKey);
+    return null;
+  }
+  
+  return entry.data;
+};
+
+const setCachedRelease = (cacheKey: string, data: GitHubRelease): void => {
+  const now = Date.now();
+  releaseCache.set(cacheKey, {
+    data,
+    timestamp: now,
+    expiresAt: now + CACHE_TTL_MS,
+  });
+};
+
 const makeRequest = (urlString: string, headers: Record<string, string>, redirect = 0, timeout = 45000): Promise<IncomingMessage> => {
   return new Promise((resolve, reject) => {
     const timeoutId = setTimeout(() => {
@@ -55,11 +87,24 @@ export const fetchJson = async <T>(url: string): Promise<T> => {
 };
 
 export const fetchRelease = async (repo: string, desiredTag: string | undefined): Promise<GitHubRelease> => {
-  const base = `https://api.github.com/repos/${repo}/releases`;
-  if (desiredTag && desiredTag.length > 0) {
-    return await fetchJson<GitHubRelease>(`${base}/tags/${desiredTag}`);
+  const cacheKey = `${repo}:${desiredTag || 'latest'}`;
+  
+  const cached = getCachedRelease(cacheKey);
+  if (cached) {
+    return cached;
   }
-  return await fetchJson<GitHubRelease>(`${base}/latest`);
+  
+  const base = `https://api.github.com/repos/${repo}/releases`;
+  let release: GitHubRelease;
+  
+  if (desiredTag && desiredTag.length > 0) {
+    release = await fetchJson<GitHubRelease>(`${base}/tags/${desiredTag}`);
+  } else {
+    release = await fetchJson<GitHubRelease>(`${base}/latest`);
+  }
+  
+  setCachedRelease(cacheKey, release);
+  return release;
 };
 
 export const downloadToFile = async (url: string, destination: string): Promise<void> => {
