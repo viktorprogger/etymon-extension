@@ -22,6 +22,7 @@ export class ClientManager {
   private context: vscode.ExtensionContext;
   private statusBar: vscode.StatusBarItem;
   private pendingStarts: Map<string, Promise<void>> = new Map();
+  private phpCheckCache: Map<string, boolean> = new Map();
 
   constructor(context: vscode.ExtensionContext, outputChannel: vscode.OutputChannel, statusBar: vscode.StatusBarItem) {
     this.context = context;
@@ -71,14 +72,40 @@ export class ClientManager {
     }
   }
 
+  private async hasPhpFiles(folder: vscode.WorkspaceFolder): Promise<boolean> {
+    const cacheKey = folder.uri.toString();
+    
+    if (this.phpCheckCache.has(cacheKey)) {
+      return this.phpCheckCache.get(cacheKey)!;
+    }
+    
+    // Fast path: check for composer.json
+    try {
+      const composerUri = vscode.Uri.joinPath(folder.uri, 'composer.json');
+      await vscode.workspace.fs.stat(composerUri);
+      this.phpCheckCache.set(cacheKey, true);
+      return true;
+    } catch {
+      // composer.json not found, continue with PHP file search
+    }
+    
+    const hasPhp = (await vscode.workspace.findFiles(
+      new vscode.RelativePattern(folder, '**/*.php'), 
+      '{**/vendor/**,**/.git/**}', 
+      1
+    )).length > 0;
+    
+    this.phpCheckCache.set(cacheKey, hasPhp);
+    return hasPhp;
+  }
+
   private async _doStartForFolder(folder: vscode.WorkspaceFolder, key: string): Promise<void> {
     // Check if client already exists
     if (this.clients.has(key)) {
       return;
     }
 
-    const hasPhp = (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.php'), '{**/vendor/**,**/.git/**}', 1)).length > 0;
-    if (!hasPhp) {
+    if (!await this.hasPhpFiles(folder)) {
       this.outputChannel.appendLine(`Skipping folder ${folder.name}: no PHP files found`);
       return;
     }
@@ -145,8 +172,7 @@ export class ClientManager {
 
     const phpFolders = [];
     for (const folder of folders) {
-      const hasPhp = (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.php'), '{**/vendor/**,**/.git/**}', 1)).length > 0;
-      if (hasPhp) {
+      if (await this.hasPhpFiles(folder)) {
         phpFolders.push(folder);
       }
     }
@@ -326,6 +352,7 @@ export class ClientManager {
   async stopAll(): Promise<void> {
     // Clear all pending operations
     this.pendingStarts.clear();
+    this.phpCheckCache.clear();
     
     if (this.mode === 'shared') {
       if (this.sharedClient) {
