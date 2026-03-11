@@ -21,6 +21,7 @@ export class ClientManager {
   private outputChannel: vscode.OutputChannel;
   private context: vscode.ExtensionContext;
   private statusBar: vscode.StatusBarItem;
+  private pendingStarts: Map<string, Promise<void>> = new Map();
 
   constructor(context: vscode.ExtensionContext, outputChannel: vscode.OutputChannel, statusBar: vscode.StatusBarItem) {
     this.context = context;
@@ -48,6 +49,30 @@ export class ClientManager {
 
   async startForFolder(folder: vscode.WorkspaceFolder): Promise<void> {
     const key = folder.uri.toString();
+
+    // Fast path: check if client already exists
+    if (this.clients.has(key)) {
+      return;
+    }
+
+    // Atomic check and create pending operation
+    let startPromise = this.pendingStarts.get(key);
+    if (!startPromise) {
+      // Create and store the startup promise atomically
+      startPromise = this._doStartForFolder(folder, key);
+      this.pendingStarts.set(key, startPromise);
+    }
+
+    try {
+      await startPromise;
+    } finally {
+      // Clean up pending operation regardless of success/failure
+      this.pendingStarts.delete(key);
+    }
+  }
+
+  private async _doStartForFolder(folder: vscode.WorkspaceFolder, key: string): Promise<void> {
+    // Check if client already exists
     if (this.clients.has(key)) {
       return;
     }
@@ -82,7 +107,7 @@ export class ClientManager {
     }
 
     const dbUri = vscode.Uri.joinPath(storageUri, folder.name, 'etymon.db');
-    const serverOptions = this.createServerOptions(resolved);
+    
     const clientOptions: LanguageClientOptions = {
       documentSelector: [{ scheme: 'file', language: 'php', pattern: `${folder.uri.fsPath}/**/*` }],
       workspaceFolder: folder,
@@ -93,21 +118,24 @@ export class ClientManager {
       traceOutputChannel: this.outputChannel,
     };
 
-    this.outputChannel.appendLine(`Starting Etymon for folder: ${folder.name} (${folder.uri.fsPath})`);
-    const client = new LanguageClient(`etymon-${folder.name}`, `Etymon (${folder.name})`, serverOptions, clientOptions);
-    this.context.subscriptions.push(client);
-
-    this.setupProgressHandling(client, folder.name);
-
-    await client.start();
-
+    // Create state first without client
     const state: FolderClientState = {
-      client,
+      client: null as any, // Will be set below
       serverProcess: undefined,
       resolvedServer: resolved,
       folder,
     };
     this.clients.set(key, state);
+
+    // Now create client with proper server options
+    state.client = new LanguageClient(`etymon-${folder.name}`, `Etymon (${folder.name})`, this.createServerOptions(resolved, state), clientOptions);
+
+    this.outputChannel.appendLine(`Starting Etymon for folder: ${folder.name} (${folder.uri.fsPath})`);
+    this.context.subscriptions.push(state.client);
+
+    this.setupProgressHandling(state.client, folder.name);
+
+    await state.client.start();
   }
 
   private async startShared(folders: readonly vscode.WorkspaceFolder[]): Promise<void> {
@@ -155,7 +183,6 @@ export class ClientManager {
     const dbUri = vscode.Uri.joinPath(storageUri, 'shared', 'etymon.db');
     const workspaceRoots = phpFolders.map((f) => f.uri.fsPath);
 
-    const serverOptions = this.createServerOptions(resolved);
     const clientOptions: LanguageClientOptions = {
       documentSelector: [{ scheme: 'file', language: 'php' }],
       workspaceFolder: firstFolder,
@@ -167,28 +194,36 @@ export class ClientManager {
       traceOutputChannel: this.outputChannel,
     };
 
-    this.outputChannel.appendLine(`Starting Etymon in shared mode for ${phpFolders.length} folders`);
-    const client = new LanguageClient('etymon-shared', 'Etymon (Shared)', serverOptions, clientOptions);
-    this.context.subscriptions.push(client);
-
-    this.setupProgressHandling(client, 'Shared');
-
-    await client.start();
-
-    this.sharedClient = {
-      client,
+    // Create state first without client
+    const state: FolderClientState = {
+      client: null as any, // Will be set below
       serverProcess: undefined,
       resolvedServer: resolved,
       folder: firstFolder,
     };
+
+    // Now create client with proper server options
+    state.client = new LanguageClient('etymon-shared', 'Etymon (Shared)', this.createServerOptions(resolved, state), clientOptions);
+
+    this.outputChannel.appendLine(`Starting Etymon in shared mode for ${phpFolders.length} folders`);
+    this.context.subscriptions.push(state.client);
+
+    this.setupProgressHandling(state.client, 'Shared');
+
+    await state.client.start();
+
+    this.sharedClient = state;
   }
 
-  private createServerOptions(resolved: ResolvedServer): ServerOptions {
+  private createServerOptions(resolved: ResolvedServer, state: FolderClientState): ServerOptions {
     return async (): Promise<StreamInfo> => {
       const spawnOptions: cp.SpawnOptions = resolved.cwd 
         ? { cwd: resolved.cwd, stdio: ['pipe', 'pipe', 'pipe'] } 
         : { stdio: ['pipe', 'pipe', 'pipe'] };
       const proc = cp.spawn(resolved.command, resolved.args, spawnOptions);
+      
+      // Store the process reference for cleanup
+      state.serverProcess = proc;
 
       proc.on('error', (error: Error) => {
         this.outputChannel.appendLine(`Server process error: ${error}`);
@@ -200,6 +235,10 @@ export class ClientManager {
       });
       proc.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
         this.outputChannel.appendLine(`Server exited: code=${code} signal=${signal}`);
+        // Clear the process reference when it exits
+        if (state.serverProcess === proc) {
+          state.serverProcess = undefined;
+        }
       });
 
       if (!proc.stdout || !proc.stdin) {
@@ -285,14 +324,17 @@ export class ClientManager {
   }
 
   async stopAll(): Promise<void> {
+    // Clear all pending operations
+    this.pendingStarts.clear();
+    
     if (this.mode === 'shared') {
       if (this.sharedClient) {
-        await this.sharedClient.client.stop();
+        await this.stopClientState(this.sharedClient);
         this.sharedClient = undefined;
       }
     } else {
       for (const state of this.clients.values()) {
-        await state.client.stop();
+        await this.stopClientState(state);
       }
       this.clients.clear();
     }
@@ -304,11 +346,41 @@ export class ClientManager {
     }
 
     const key = folder.uri.toString();
+    
+    // Cancel any pending startup for this folder
+    const pendingStart = this.pendingStarts.get(key);
+    if (pendingStart) {
+      this.pendingStarts.delete(key);
+      // Note: We don't await the pending start since we're cancelling it
+    }
+    
     const state = this.clients.get(key);
     if (state) {
-      await state.client.stop();
+      await this.stopClientState(state);
       this.clients.delete(key);
     }
+  }
+
+  private async stopClientState(state: FolderClientState): Promise<void> {
+    // Kill the server process if it exists
+    if (state.serverProcess && !state.serverProcess.killed) {
+      try {
+        this.outputChannel.appendLine(`Killing server process (PID: ${state.serverProcess.pid})`);
+        state.serverProcess.kill('SIGTERM');
+        // Give it a moment to terminate gracefully
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        // If still running, force kill
+        if (!state.serverProcess.killed) {
+          this.outputChannel.appendLine(`Force killing server process (PID: ${state.serverProcess.pid})`);
+          state.serverProcess.kill('SIGKILL');
+        }
+      } catch (error) {
+        this.outputChannel.appendLine(`Failed to kill server process: ${error}`);
+      }
+    }
+    
+    // Stop the language client
+    await state.client.stop();
   }
 
   async restartForFolder(folder: vscode.WorkspaceFolder): Promise<void> {

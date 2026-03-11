@@ -23,7 +23,11 @@ export type EnsureBinaryResult = {
   didInstall: boolean;
 };
 
-const findBinaryInDir = async (dir: string, binaryName: string): Promise<string | undefined> => {
+const findBinaryInDir = async (dir: string, binaryName: string, maxDepth = 5, currentDepth = 0): Promise<string | undefined> => {
+  if (currentDepth >= maxDepth) {
+    return undefined;
+  }
+  
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     const entryPath = path.join(dir, entry.name);
@@ -31,7 +35,7 @@ const findBinaryInDir = async (dir: string, binaryName: string): Promise<string 
       return entryPath;
     }
     if (entry.isDirectory()) {
-      const nested = await findBinaryInDir(entryPath, binaryName);
+      const nested = await findBinaryInDir(entryPath, binaryName, maxDepth, currentDepth + 1);
       if (nested) {
         return nested;
       }

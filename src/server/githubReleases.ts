@@ -2,8 +2,12 @@ import * as https from 'https';
 import { IncomingMessage } from 'http';
 import { GitHubRelease } from './types';
 
-const makeRequest = (urlString: string, headers: Record<string, string>, redirect = 0): Promise<IncomingMessage> => {
+const makeRequest = (urlString: string, headers: Record<string, string>, redirect = 0, timeout = 45000): Promise<IncomingMessage> => {
   return new Promise((resolve, reject) => {
+    const timeoutId = setTimeout(() => {
+      reject(new Error(`Request timeout after ${timeout}ms`));
+    }, timeout);
+
     const urlObject = new URL(urlString);
     const req = https.get(
       {
@@ -11,13 +15,15 @@ const makeRequest = (urlString: string, headers: Record<string, string>, redirec
         hostname: urlObject.hostname,
         path: urlObject.pathname + urlObject.search,
         headers,
+        timeout,
       },
       (res) => {
+        clearTimeout(timeoutId);
         const statusCode = res.statusCode ?? 0;
         if ([301, 302, 303, 307, 308].includes(statusCode) && res.headers.location && redirect < 5) {
           res.resume();
           const next = new URL(res.headers.location, urlString).toString();
-          makeRequest(next, headers, redirect + 1).then(resolve, reject);
+          makeRequest(next, headers, redirect + 1, timeout).then(resolve, reject);
           return;
         }
         if (statusCode < 200 || statusCode >= 300) {
@@ -28,7 +34,10 @@ const makeRequest = (urlString: string, headers: Record<string, string>, redirec
         resolve(res);
       },
     );
-    req.on('error', reject);
+    req.on('error', (err) => {
+      clearTimeout(timeoutId);
+      reject(err);
+    });
   });
 };
 
