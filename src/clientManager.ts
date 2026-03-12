@@ -432,10 +432,18 @@ export class ClientManager {
   }
 
   async restartAll(): Promise<void> {
-    await this.stopAll();
+    try {
+      await this.stopAll();
+    } catch (error) {
+      this.outputChannel.appendLine(`Error during stopAll: ${error}`);
+    }
     const folders = vscode.workspace.workspaceFolders;
     if (folders) {
-      await this.startAll(folders);
+      try {
+        await this.startAll(folders);
+      } catch (error) {
+        this.outputChannel.appendLine(`Error during startAll: ${error}`);
+      }
     }
   }
 }

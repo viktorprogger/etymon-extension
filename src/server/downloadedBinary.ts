@@ -105,42 +105,45 @@ const ensureInstalledRelease = async (
   await fs.rm(extractDir, { recursive: true, force: true });
   await fs.mkdir(extractDir, { recursive: true });
 
-  if (platform.archiveExt === 'zip') {
-    await extract(archivePath, { dir: extractDir });
-  } else {
-    await tar.x({ file: archivePath, cwd: extractDir });
+  try {
+    if (platform.archiveExt === 'zip') {
+      await extract(archivePath, { dir: extractDir });
+    } else {
+      await tar.x({ file: archivePath, cwd: extractDir });
+    }
+
+    const locatedBinary = await findBinaryInDir(extractDir, binaryName);
+    if (!locatedBinary) {
+      throw new Error('Extracted binary not found');
+    }
+
+    // Extract directly to current path to avoid double copy
+    const paths = getStoragePaths(globalStorageFsPath, platform.platformKey, platform.binaryName);
+    await fs.mkdir(paths.platformCurrentDir, { recursive: true });
+    await fs.copyFile(locatedBinary, paths.currentBinaryPath);
+    if (process.platform !== 'win32') {
+      await fs.chmod(paths.currentBinaryPath, 0o755);
+    }
+
+    const metadata: InstallMetadata = {
+      version,
+      platformKey,
+      checksum: expected,
+      installedAt: new Date().toISOString(),
+      archiveName,
+      repo,
+      tag: release.tag_name,
+    };
+
+    await writeInstallMetadata(paths.currentMetadataPath, metadata);
+
+    return { binaryPath: paths.currentBinaryPath, metadata };
+  } finally {
+    // Always clean up temporary files
+    await fs.rm(archivePath, { force: true }).catch(() => {});
+    await fs.rm(checksumsPath, { force: true }).catch(() => {});
+    await fs.rm(extractDir, { recursive: true, force: true }).catch(() => {});
   }
-
-  const locatedBinary = await findBinaryInDir(extractDir, binaryName);
-  if (!locatedBinary) {
-    throw new Error('Extracted binary not found');
-  }
-
-  // Extract directly to current path to avoid double copy
-  const paths = getStoragePaths(globalStorageFsPath, platform.platformKey, platform.binaryName);
-  await fs.mkdir(paths.platformCurrentDir, { recursive: true });
-  await fs.copyFile(locatedBinary, paths.currentBinaryPath);
-  if (process.platform !== 'win32') {
-    await fs.chmod(paths.currentBinaryPath, 0o755);
-  }
-
-  const metadata: InstallMetadata = {
-    version,
-    platformKey,
-    checksum: expected,
-    installedAt: new Date().toISOString(),
-    archiveName,
-    repo,
-    tag: release.tag_name,
-  };
-
-  await writeInstallMetadata(paths.currentMetadataPath, metadata);
-
-  await fs.rm(archivePath, { force: true });
-  await fs.rm(checksumsPath, { force: true });
-  await fs.rm(extractDir, { recursive: true, force: true });
-
-  return { binaryPath: paths.currentBinaryPath, metadata };
 };
 
 export const getCurrentDownloadedBinary = async (globalStorageFsPath: string): Promise<{ binaryPath?: string; metadata?: InstallMetadata }> => {

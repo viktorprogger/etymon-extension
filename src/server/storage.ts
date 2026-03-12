@@ -45,7 +45,7 @@ export const writeInstallMetadata = async (metadataPath: string, data: InstallMe
 
 export const pathExists = async (p: string): Promise<boolean> => {
   try {
-    await fs.access(p);
+    const stats = await fs.lstat(p);
     return true;
   } catch {
     return false;

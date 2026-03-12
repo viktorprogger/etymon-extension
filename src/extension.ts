@@ -143,7 +143,7 @@ export async function activate(context: vscode.ExtensionContext) {
       { modal: true },
       'Move',
     );
-    if (confirmed !== 'Move') {
+    if (confirmed === undefined || confirmed !== 'Move') {
       return;
     }
 
@@ -218,7 +218,7 @@ export async function activate(context: vscode.ExtensionContext) {
       { modal: true },
       'Rename',
     );
-    if (confirmed !== 'Rename') {
+    if (confirmed === undefined || confirmed !== 'Rename') {
       return;
     }
 
@@ -334,6 +334,22 @@ export async function activate(context: vscode.ExtensionContext) {
       }
     } catch (error) {
       ch.appendLine(`Workspace folders change handling failed: ${error}`);
+    }
+  });
+
+  vscode.workspace.onDidChangeConfiguration(async (event) => {
+    if (!manager || !event.affectsConfiguration('etymon.multiRootMode')) {
+      return;
+    }
+    
+    const cfg = vscode.workspace.getConfiguration('etymon');
+    const newMode = (cfg.get<string>('multiRootMode')?.trim() || 'perFolder') as MultiRootMode;
+    const currentMode = manager.getMode();
+    
+    if (newMode !== currentMode) {
+      ch.appendLine(`Multi-root mode changed from ${currentMode} to ${newMode}, restarting clients...`);
+      manager.setMode(newMode);
+      await manager.restartAll();
     }
   });
 
