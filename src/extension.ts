@@ -1,5 +1,3 @@
-console.log('[Etymon] Module loaded - extension.ts/extension.js is being executed');
-
 import * as vscode from 'vscode';
 import { ClientManager, MultiRootMode } from './clientManager';
 import { ensureDownloadedBinary } from './server/downloadedBinary';
@@ -25,9 +23,119 @@ let statusBar: vscode.StatusBarItem | undefined;
 
 console.log('[Etymon] Module variables initialized, about to export activate/deactivate');
 
+/**
+ * Parameters for executing a refactoring command.
+ */
+interface RefactoringCommandParams {
+  command: string;
+  getInfo?: (client: import('vscode-languageclient/node').LanguageClient, uri: string, pos: vscode.Position) => Promise<any>;
+  validateInfo?: (info: any) => boolean;
+  getInputBoxOptions: (info: any) => { title: string; value: string; prompt: string };
+  getConfirmationMessage: (info: any, newValue: string) => string;
+  confirmButtonText: string;
+  getCommandArgs: (uri: string, pos: vscode.Position, newValue: string) => any[];
+  errorPrefix: string;
+}
 
+/**
+ * Executes a refactoring command with common workflow:
+ * 1. Get info from server (optional)
+ * 2. Validate info (optional)
+ * 3. Show input box for new value
+ * 4. Show confirmation dialog
+ * 5. Execute command and apply workspace edit
+ * @param params - Refactoring command parameters
+ */
+async function executeRefactoringCommand(params: RefactoringCommandParams): Promise<void> {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !manager || !outputChannel) {
+    return;
+  }
+
+  const client = manager.getClientForDocument(editor.document);
+  if (!client?.isRunning()) {
+    vscode.window.showErrorMessage('Etymon server is not running');
+    return;
+  }
+
+  const uri = editor.document.uri.toString();
+  const pos = editor.selection.active;
+
+  let info: any;
+  if (params.getInfo) {
+    try {
+      info = await client.sendRequest('workspace/executeCommand', {
+        command: params.command,
+        arguments: [uri, pos.line, pos.character],
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      outputChannel.appendLine(`${params.command} failed: ${message}`);
+      vscode.window.showErrorMessage(`${params.errorPrefix} failed: ${message}`);
+      return;
+    }
+
+    if (params.validateInfo && !params.validateInfo(info)) {
+      vscode.window.showInformationMessage(`${params.errorPrefix} is not available for this symbol`);
+      return;
+    }
+  }
+
+  const inputOptions = params.getInputBoxOptions(info);
+  const newValue = await vscode.window.showInputBox(inputOptions);
+  if (newValue === undefined) {
+    return;
+  }
+
+  const confirmed = await vscode.window.showInformationMessage(
+    params.getConfirmationMessage(info, newValue),
+    { modal: true },
+    params.confirmButtonText,
+  );
+  if (confirmed === undefined || confirmed !== params.confirmButtonText) {
+    return;
+  }
+
+  let result: { workspaceEdit?: import('vscode-languageclient').WorkspaceEdit };
+  try {
+    result = await client.sendRequest('workspace/executeCommand', {
+      command: params.command,
+      arguments: params.getCommandArgs(uri, pos, newValue),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    vscode.window.showErrorMessage(`${params.errorPrefix} failed: ${message}`);
+    return;
+  }
+
+  const edit = result?.workspaceEdit;
+  if (!edit) {
+    vscode.window.showInformationMessage('Etymon: Nothing to change');
+    return;
+  }
+
+  try {
+    const vsEdit = await client.protocol2CodeConverter.asWorkspaceEdit(edit);
+    if (!vsEdit) {
+      vscode.window.showErrorMessage('Etymon: Failed to convert workspace edit');
+      return;
+    }
+    const success = await vscode.workspace.applyEdit(vsEdit);
+    if (!success) {
+      vscode.window.showErrorMessage('Etymon: Failed to apply workspace edit');
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    outputChannel.appendLine(`applyEdit failed: ${message}`);
+    vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${message}`);
+  }
+}
+
+/**
+ * Activates the Etymon extension.
+ * @param context - VS Code extension context
+ */
 export async function activate(context: vscode.ExtensionContext) {
-  console.log('[Etymon] Extension activate() called');
   const ch = vscode.window.createOutputChannel('Etymon');
   outputChannel = ch;
   context.subscriptions.push(ch);
@@ -115,106 +223,34 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(reindexDisposable);
 
   const moveClassDisposable = vscode.commands.registerCommand('etymon.moveClass', async () => {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor || !manager) {
-      return;
-    }
-
-    const client = manager.getClientForDocument(editor.document);
-    if (!client?.isRunning()) {
-      vscode.window.showErrorMessage('Etymon server is not running');
-      return;
-    }
-
-    const uri = editor.document.uri.toString();
-    const pos = editor.selection.active;
-
-    let info: MoveClassInfo;
-    try {
-      info = await client.sendRequest('workspace/executeCommand', {
-        command: 'etymon.internal.getMoveClassInfo',
-        arguments: [uri, pos.line, pos.character],
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      ch.appendLine(`getMoveClassInfo failed: ${message}`);
-      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${message}`);
-      return;
-    }
-
-    if (!info?.currentNamespace || !info?.fullName) {
-      vscode.window.showInformationMessage('Etymon: Move Class is not available for this symbol');
-      return;
-    }
-
-    const newNamespace = await vscode.window.showInputBox({
-      title: 'Move class to namespace',
-      value: String(info.currentNamespace ?? ''),
-      prompt: 'Enter new namespace',
+    await executeRefactoringCommand({
+      command: 'etymon.internal.getMoveClassInfo',
+      getInfo: async (client, uri, pos) => {
+        return await client.sendRequest('workspace/executeCommand', {
+          command: 'etymon.internal.getMoveClassInfo',
+          arguments: [uri, pos.line, pos.character],
+        });
+      },
+      validateInfo: (info: MoveClassInfo) => !!(info?.currentNamespace && info?.fullName),
+      getInputBoxOptions: (info: MoveClassInfo) => ({
+        title: 'Move class to namespace',
+        value: String(info?.currentNamespace ?? ''),
+        prompt: 'Enter new namespace',
+      }),
+      getConfirmationMessage: (info: MoveClassInfo, newNamespace: string) => 
+        `Move ${info.fullName} to namespace ${newNamespace}?`,
+      confirmButtonText: 'Move',
+      getCommandArgs: (uri, pos, newNamespace) => [uri, pos.line, pos.character, newNamespace],
+      errorPrefix: 'Etymon: Move Class',
     });
-    if (newNamespace === undefined) {
-      return;
-    }
-
-    const confirmed = await vscode.window.showInformationMessage(
-      `Move ${info.fullName} to namespace ${newNamespace}?`,
-      { modal: true },
-      'Move',
-    );
-    if (confirmed === undefined || confirmed !== 'Move') {
-      return;
-    }
-
-    let result: MoveClassResult;
-    try {
-      result = await client.sendRequest('workspace/executeCommand', {
-        command: 'etymon.internal.moveClass',
-        arguments: [uri, pos.line, pos.character, newNamespace],
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${message}`);
-      return;
-    }
-
-    const edit = result?.workspaceEdit;
-    if (!edit) {
-      vscode.window.showInformationMessage('Etymon: Nothing to change');
-      return;
-    }
-
-    try {
-      const vsEdit = await client.protocol2CodeConverter.asWorkspaceEdit(edit);
-      if (!vsEdit) {
-        vscode.window.showErrorMessage('Etymon: Failed to convert workspace edit');
-        return;
-      }
-      const success = await vscode.workspace.applyEdit(vsEdit);
-      if (!success) {
-        vscode.window.showErrorMessage('Etymon: Failed to apply workspace edit');
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      ch.appendLine(`applyEdit failed: ${message}`);
-      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${message}`);
-    }
   });
   context.subscriptions.push(moveClassDisposable);
 
   const renameNamespaceDisposable = vscode.commands.registerCommand('etymon.renameNamespace', async () => {
     const editor = vscode.window.activeTextEditor;
-    if (!editor || !manager) {
+    if (!editor) {
       return;
     }
-
-    const client = manager.getClientForDocument(editor.document);
-    if (!client?.isRunning()) {
-      vscode.window.showErrorMessage('Etymon server is not running');
-      return;
-    }
-
-    const uri = editor.document.uri.toString();
-    const pos = editor.selection.active;
 
     const docText = editor.document.getText();
     const m = docText.match(/^[\s\t]*namespace\s+([^;{]+)[;{]/m);
@@ -224,58 +260,19 @@ export async function activate(context: vscode.ExtensionContext) {
       return;
     }
 
-    const newNamespace = await vscode.window.showInputBox({
-      title: 'Rename namespace',
-      value: String(currentNamespace),
-      prompt: 'Enter new namespace',
+    await executeRefactoringCommand({
+      command: 'etymon.internal.renameNamespace',
+      getInputBoxOptions: () => ({
+        title: 'Rename namespace',
+        value: currentNamespace,
+        prompt: 'Enter new namespace',
+      }),
+      getConfirmationMessage: (_, newNamespace: string) => 
+        `Rename namespace ${currentNamespace} to ${newNamespace}?`,
+      confirmButtonText: 'Rename',
+      getCommandArgs: (uri, pos, newNamespace) => [uri, pos.line, pos.character, newNamespace],
+      errorPrefix: 'Etymon: Rename Namespace',
     });
-    if (newNamespace === undefined) {
-      return;
-    }
-
-    const confirmed = await vscode.window.showInformationMessage(
-      `Rename namespace ${currentNamespace} to ${newNamespace}?`,
-      { modal: true },
-      'Rename',
-    );
-    if (confirmed === undefined || confirmed !== 'Rename') {
-      return;
-    }
-
-    let result: RenameNamespaceResult;
-    try {
-      result = await client.sendRequest('workspace/executeCommand', {
-        command: 'etymon.internal.renameNamespace',
-        arguments: [uri, pos.line, pos.character, newNamespace],
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      ch.appendLine(`renameNamespace failed: ${message}`);
-      vscode.window.showErrorMessage(`Etymon: Rename Namespace failed: ${message}`);
-      return;
-    }
-
-    const edit = result?.workspaceEdit;
-    if (!edit) {
-      vscode.window.showInformationMessage('Etymon: Nothing to change');
-      return;
-    }
-
-    try {
-      const vsEdit = await client.protocol2CodeConverter.asWorkspaceEdit(edit);
-      if (!vsEdit) {
-        vscode.window.showErrorMessage('Etymon: Failed to convert workspace edit');
-        return;
-      }
-      const success = await vscode.workspace.applyEdit(vsEdit);
-      if (!success) {
-        vscode.window.showErrorMessage('Etymon: Failed to apply workspace edit');
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      ch.appendLine(`applyEdit failed: ${message}`);
-      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${message}`);
-    }
   });
   context.subscriptions.push(renameNamespaceDisposable);
 
@@ -390,6 +387,9 @@ export async function activate(context: vscode.ExtensionContext) {
   });
 }
 
+/**
+ * Deactivates the Etymon extension and stops all language server clients.
+ */
 export async function deactivate() {
   if (manager) {
     await manager.stopAll();

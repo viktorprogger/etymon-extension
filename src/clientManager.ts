@@ -4,6 +4,15 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, StreamInfo } from
 import { ResolvedServer } from './server/types';
 import { resolveServerBlocking, ResolveServerConfig } from './server/resolveServer';
 
+const PROGRESS_UPDATE_DEBOUNCE_MS = 150;
+const STATUS_BAR_HIDE_DELAY_MS = 300;
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 1000;
+
+/**
+ * Multi-root workspace mode.
+ * - 'perFolder': separate LSP process and index per workspace folder
+ * - 'shared': single LSP process with combined index for all workspace folders
+ */
 export type MultiRootMode = 'perFolder' | 'shared';
 
 type FolderClientState = {
@@ -13,6 +22,10 @@ type FolderClientState = {
   folder: vscode.WorkspaceFolder;
 };
 
+/**
+ * Manages Language Server Protocol clients for Etymon PHP language server.
+ * Supports both per-folder and shared multi-root workspace modes.
+ */
 export class ClientManager {
   private mode: MultiRootMode = 'perFolder';
   private clients: Map<string, FolderClientState> = new Map();
@@ -23,20 +36,38 @@ export class ClientManager {
   private pendingStarts: Map<string, Promise<void>> = new Map();
   private phpCheckCache: Map<string, boolean> = new Map();
 
+  /**
+   * Creates a new ClientManager instance.
+   * @param context - VS Code extension context
+   * @param outputChannel - Output channel for logging
+   * @param statusBar - Status bar item for progress display
+   */
   constructor(context: vscode.ExtensionContext, outputChannel: vscode.OutputChannel, statusBar: vscode.StatusBarItem) {
     this.context = context;
     this.outputChannel = outputChannel;
     this.statusBar = statusBar;
   }
 
+  /**
+   * Sets the multi-root workspace mode.
+   * @param mode - The mode to set ('perFolder' or 'shared')
+   */
   setMode(mode: MultiRootMode): void {
     this.mode = mode;
   }
 
+  /**
+   * Gets the current multi-root workspace mode.
+   * @returns The current mode
+   */
   getMode(): MultiRootMode {
     return this.mode;
   }
 
+  /**
+   * Starts language server clients for all workspace folders.
+   * @param folders - Array of workspace folders to start clients for
+   */
   async startAll(folders: readonly vscode.WorkspaceFolder[]): Promise<void> {
     if (this.mode === 'shared') {
       await this.startShared(folders);
@@ -47,6 +78,11 @@ export class ClientManager {
     }
   }
 
+  /**
+   * Starts a language server client for a specific workspace folder.
+   * Prevents duplicate starts through atomic pending operation tracking.
+   * @param folder - The workspace folder to start a client for
+   */
   async startForFolder(folder: vscode.WorkspaceFolder): Promise<void> {
     const key = folder.uri.toString();
 
@@ -285,7 +321,7 @@ export class ClientManager {
       if (progressTimeout) {
         clearTimeout(progressTimeout);
       }
-      progressTimeout = setTimeout(updateFn, 150);
+      progressTimeout = setTimeout(updateFn, PROGRESS_UPDATE_DEBOUNCE_MS);
     };
 
     client.onNotification('$/progress', (params: any) => {
@@ -325,7 +361,7 @@ export class ClientManager {
           this.statusBar.text = `Etymon (${folderName}): ${progressTitle} done`;
           this.statusBar.tooltip = msg;
           this.statusBar.show();
-          setTimeout(() => this.statusBar.hide(), 300);
+          setTimeout(() => this.statusBar.hide(), STATUS_BAR_HIDE_DELAY_MS);
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -334,6 +370,11 @@ export class ClientManager {
     });
   }
 
+  /**
+   * Gets the language client for a specific document.
+   * @param document - The document to get the client for
+   * @returns The language client or undefined if not found
+   */
   getClientForDocument(document: vscode.TextDocument): LanguageClient | undefined {
     if (this.mode === 'shared') {
       return this.sharedClient?.client;
@@ -348,6 +389,11 @@ export class ClientManager {
     return state?.client;
   }
 
+  /**
+   * Gets the language client for a specific workspace folder.
+   * @param folder - The workspace folder to get the client for
+   * @returns The language client or undefined if not found
+   */
   getClientForFolder(folder: vscode.WorkspaceFolder): LanguageClient | undefined {
     if (this.mode === 'shared') {
       return this.sharedClient?.client;
@@ -357,6 +403,10 @@ export class ClientManager {
     return state?.client;
   }
 
+  /**
+   * Gets all active language clients.
+   * @returns Array of all active language clients
+   */
   getAllClients(): LanguageClient[] {
     if (this.mode === 'shared') {
       return this.sharedClient ? [this.sharedClient.client] : [];
@@ -365,6 +415,9 @@ export class ClientManager {
     return Array.from(this.clients.values()).map((s) => s.client);
   }
 
+  /**
+   * Stops all language server clients and cleans up resources.
+   */
   async stopAll(): Promise<void> {
     // Clear all pending operations
     this.pendingStarts.clear();
@@ -383,6 +436,10 @@ export class ClientManager {
     }
   }
 
+  /**
+   * Stops the language server client for a specific workspace folder.
+   * @param folder - The workspace folder to stop the client for
+   */
   async stopForFolder(folder: vscode.WorkspaceFolder): Promise<void> {
     if (this.mode === 'shared') {
       return;
@@ -411,7 +468,7 @@ export class ClientManager {
         this.outputChannel.appendLine(`Killing server process (PID: ${state.serverProcess.pid})`);
         state.serverProcess.kill('SIGTERM');
         // Give it a moment to terminate gracefully
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await new Promise(resolve => setTimeout(resolve, GRACEFUL_SHUTDOWN_TIMEOUT_MS));
         // If still running, force kill
         if (!state.serverProcess.killed) {
           this.outputChannel.appendLine(`Force killing server process (PID: ${state.serverProcess.pid})`);
@@ -427,11 +484,18 @@ export class ClientManager {
     await state.client.stop();
   }
 
+  /**
+   * Restarts the language server client for a specific workspace folder.
+   * @param folder - The workspace folder to restart the client for
+   */
   async restartForFolder(folder: vscode.WorkspaceFolder): Promise<void> {
     await this.stopForFolder(folder);
     await this.startForFolder(folder);
   }
 
+  /**
+   * Restarts all language server clients.
+   */
   async restartAll(): Promise<void> {
     try {
       await this.stopAll();

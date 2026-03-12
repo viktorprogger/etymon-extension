@@ -22,5 +22,3 @@ if (gitTag !== expectedVersion) {
   );
   process.exit(1);
 }
-
-console.log(`Version validated: ${expectedVersion}`);
