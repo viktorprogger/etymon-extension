@@ -158,10 +158,6 @@ export const getCurrentDownloadedBinary = async (globalStorageFsPath: string): P
   return { binaryPath: paths.currentBinaryPath, metadata };
 };
 
-const activateInstalledAsCurrent = async (globalStorageFsPath: string, installedBinaryPath: string, metadata: InstallMetadata): Promise<void> => {
-  // This function is no longer needed since we install directly to current path
-  // Keeping for backward compatibility but doing nothing
-};
 
 export const ensureDownloadedBinary = async (
   globalStorageFsPath: string,
@@ -206,7 +202,6 @@ export const ensureDownloadedBinary = async (
   try {
     log(`Installing server ${releaseTag} for ${platform.platformKey}...`);
     const installed = await ensureInstalledRelease(globalStorageFsPath, platform.platformKey, platform.binaryName, resolved.repo, resolved.release);
-    await activateInstalledAsCurrent(globalStorageFsPath, installed.binaryPath, installed.metadata);
 
     const updated = await getCurrentDownloadedBinary(globalStorageFsPath);
     if (!updated.binaryPath) {

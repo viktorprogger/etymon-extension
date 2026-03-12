@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import * as cp from 'child_process';
 import { LanguageClient, LanguageClientOptions, ServerOptions, StreamInfo } from 'vscode-languageclient/node';
-import * as path from 'path';
 import { ResolvedServer } from './server/types';
 import { resolveServerBlocking, ResolveServerConfig } from './server/resolveServer';
 

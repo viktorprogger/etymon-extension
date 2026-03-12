@@ -1,4 +1,3 @@
-import * as path from 'path';
 import { ResolvedServer } from './types';
 import { canUseDevGoRun } from './devGoRun';
 import { ensureDownloadedBinary, getCurrentDownloadedBinary } from './downloadedBinary';
