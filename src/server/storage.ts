@@ -2,6 +2,20 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { InstallMetadata } from './types';
 
+function isInstallMetadata(obj: unknown): obj is InstallMetadata {
+  return (
+    typeof obj === 'object' &&
+    obj !== null &&
+    typeof (obj as InstallMetadata).version === 'string' &&
+    typeof (obj as InstallMetadata).platformKey === 'string' &&
+    typeof (obj as InstallMetadata).checksum === 'string' &&
+    typeof (obj as InstallMetadata).installedAt === 'string' &&
+    typeof (obj as InstallMetadata).archiveName === 'string' &&
+    typeof (obj as InstallMetadata).repo === 'string' &&
+    typeof (obj as InstallMetadata).tag === 'string'
+  );
+}
+
 export type StoragePaths = {
   baseDir: string;
   releasesDir: string;
@@ -32,7 +46,8 @@ export const getStoragePaths = (globalStorageFsPath: string, platformKey: string
 export const readInstallMetadata = async (metadataPath: string): Promise<InstallMetadata | undefined> => {
   try {
     const raw = await fs.readFile(metadataPath, 'utf8');
-    return JSON.parse(raw) as InstallMetadata;
+    const parsed = JSON.parse(raw);
+    return isInstallMetadata(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }

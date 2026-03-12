@@ -18,9 +18,9 @@ export class ClientManager {
   private mode: MultiRootMode = 'perFolder';
   private clients: Map<string, FolderClientState> = new Map();
   private sharedClient: FolderClientState | undefined;
-  private outputChannel: vscode.OutputChannel;
-  private context: vscode.ExtensionContext;
-  private statusBar: vscode.StatusBarItem;
+  private readonly outputChannel: vscode.OutputChannel;
+  private readonly context: vscode.ExtensionContext;
+  private readonly statusBar: vscode.StatusBarItem;
   private pendingStarts: Map<string, Promise<void>> = new Map();
   private phpCheckCache: Map<string, boolean> = new Map();
 
@@ -329,7 +329,8 @@ export class ClientManager {
           setTimeout(() => this.statusBar.hide(), 300);
         }
       } catch (error) {
-        this.outputChannel.appendLine(`Failed to handle $/progress: ${error}`);
+        const message = error instanceof Error ? error.message : String(error);
+        this.outputChannel.appendLine(`Failed to handle $/progress: ${message}`);
       }
     });
   }
@@ -418,7 +419,8 @@ export class ClientManager {
           state.serverProcess.kill('SIGKILL');
         }
       } catch (error) {
-        this.outputChannel.appendLine(`Failed to kill server process: ${error}`);
+        const message = error instanceof Error ? error.message : String(error);
+        this.outputChannel.appendLine(`Failed to kill server process: ${message}`);
       }
     }
     
@@ -435,14 +437,16 @@ export class ClientManager {
     try {
       await this.stopAll();
     } catch (error) {
-      this.outputChannel.appendLine(`Error during stopAll: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      this.outputChannel.appendLine(`Error during stopAll: ${message}`);
     }
     const folders = vscode.workspace.workspaceFolders;
     if (folders) {
       try {
         await this.startAll(folders);
       } catch (error) {
-        this.outputChannel.appendLine(`Error during startAll: ${error}`);
+        const message = error instanceof Error ? error.message : String(error);
+        this.outputChannel.appendLine(`Error during startAll: ${message}`);
       }
     }
   }

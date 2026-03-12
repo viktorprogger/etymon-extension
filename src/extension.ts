@@ -6,6 +6,19 @@ import { ensureDownloadedBinary } from './server/downloadedBinary';
 import { hardcodedDevRoot } from './server/platform';
 import { getDownloadedServerStatus } from './server/resolveServer';
 
+interface MoveClassInfo {
+  currentNamespace?: string;
+  fullName?: string;
+}
+
+interface MoveClassResult {
+  workspaceEdit?: import('vscode-languageclient').WorkspaceEdit;
+}
+
+interface RenameNamespaceResult {
+  workspaceEdit?: import('vscode-languageclient').WorkspaceEdit;
+}
+
 let manager: ClientManager | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
 let statusBar: vscode.StatusBarItem | undefined;
@@ -35,7 +48,10 @@ export async function activate(context: vscode.ExtensionContext) {
   manager = new ClientManager(context, ch, status);
 
   const cfg = vscode.workspace.getConfiguration('etymon');
-  const mode = (cfg.get<string>('multiRootMode')?.trim() || 'perFolder') as MultiRootMode;
+  const modeRaw = cfg.get<string>('multiRootMode')?.trim() || 'perFolder';
+  const mode: MultiRootMode = ['perFolder', 'shared'].includes(modeRaw) 
+    ? modeRaw as MultiRootMode 
+    : 'perFolder';
   manager.setMode(mode);
 
   const restartDisposable = vscode.commands.registerCommand('etymon.restartServer', async () => {
@@ -91,8 +107,9 @@ export async function activate(context: vscode.ExtensionContext) {
         command: 'etymon.internal.reindexProject',
       });
     } catch (error) {
-      ch.appendLine(`Reindex command failed: ${error}`);
-      vscode.window.showErrorMessage(`Failed to reindex project: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      ch.appendLine(`Reindex command failed: ${message}`);
+      vscode.window.showErrorMessage(`Failed to reindex project: ${message}`);
     }
   });
   context.subscriptions.push(reindexDisposable);
@@ -112,15 +129,16 @@ export async function activate(context: vscode.ExtensionContext) {
     const uri = editor.document.uri.toString();
     const pos = editor.selection.active;
 
-    let info: any;
+    let info: MoveClassInfo;
     try {
       info = await client.sendRequest('workspace/executeCommand', {
         command: 'etymon.internal.getMoveClassInfo',
         arguments: [uri, pos.line, pos.character],
       });
     } catch (error) {
-      ch.appendLine(`getMoveClassInfo failed: ${error}`);
-      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      ch.appendLine(`getMoveClassInfo failed: ${message}`);
+      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${message}`);
       return;
     }
 
@@ -147,14 +165,15 @@ export async function activate(context: vscode.ExtensionContext) {
       return;
     }
 
-    let result: any;
+    let result: MoveClassResult;
     try {
       result = await client.sendRequest('workspace/executeCommand', {
         command: 'etymon.internal.moveClass',
         arguments: [uri, pos.line, pos.character, newNamespace],
       });
     } catch (error) {
-      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      vscode.window.showErrorMessage(`Etymon: Move Class failed: ${message}`);
       return;
     }
 
@@ -175,8 +194,9 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.window.showErrorMessage('Etymon: Failed to apply workspace edit');
       }
     } catch (error) {
-      ch.appendLine(`applyEdit failed: ${error}`);
-      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      ch.appendLine(`applyEdit failed: ${message}`);
+      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${message}`);
     }
   });
   context.subscriptions.push(moveClassDisposable);
@@ -222,15 +242,16 @@ export async function activate(context: vscode.ExtensionContext) {
       return;
     }
 
-    let result: any;
+    let result: RenameNamespaceResult;
     try {
       result = await client.sendRequest('workspace/executeCommand', {
         command: 'etymon.internal.renameNamespace',
         arguments: [uri, pos.line, pos.character, newNamespace],
       });
     } catch (error) {
-      ch.appendLine(`renameNamespace failed: ${error}`);
-      vscode.window.showErrorMessage(`Etymon: Rename Namespace failed: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      ch.appendLine(`renameNamespace failed: ${message}`);
+      vscode.window.showErrorMessage(`Etymon: Rename Namespace failed: ${message}`);
       return;
     }
 
@@ -251,8 +272,9 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.window.showErrorMessage('Etymon: Failed to apply workspace edit');
       }
     } catch (error) {
-      ch.appendLine(`applyEdit failed: ${error}`);
-      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      ch.appendLine(`applyEdit failed: ${message}`);
+      vscode.window.showErrorMessage(`Etymon: Failed to apply edit: ${message}`);
     }
   });
   context.subscriptions.push(renameNamespaceDisposable);
@@ -333,7 +355,8 @@ export async function activate(context: vscode.ExtensionContext) {
         await manager.startForFolder(folder);
       }
     } catch (error) {
-      ch.appendLine(`Workspace folders change handling failed: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      ch.appendLine(`Workspace folders change handling failed: ${message}`);
     }
   });
 
@@ -343,7 +366,10 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     
     const cfg = vscode.workspace.getConfiguration('etymon');
-    const newMode = (cfg.get<string>('multiRootMode')?.trim() || 'perFolder') as MultiRootMode;
+    const newModeRaw = cfg.get<string>('multiRootMode')?.trim() || 'perFolder';
+    const newMode: MultiRootMode = ['perFolder', 'shared'].includes(newModeRaw) 
+      ? newModeRaw as MultiRootMode 
+      : 'perFolder';
     const currentMode = manager.getMode();
     
     if (newMode !== currentMode) {

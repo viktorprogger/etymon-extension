@@ -5,7 +5,7 @@ export const sha256File = (filePath: string): Promise<string> => {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
     const reader = createReadStream(filePath);
-    reader.on('data', (chunk: Buffer) => hash.update(chunk));
+    reader.on('data', (chunk: string | Buffer) => hash.update(chunk));
     reader.on('end', () => resolve(hash.digest('hex')));
     reader.on('error', reject);
   });
