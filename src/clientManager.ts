@@ -175,6 +175,7 @@ export class ClientManager {
       workspaceFolder: folder,
       initializationOptions: {
         dbPath: dbUri.fsPath,
+        disableExecuteCommandProvider: true,
       },
       outputChannel: this.outputChannel,
       traceOutputChannel: this.outputChannel,
@@ -250,6 +251,7 @@ export class ClientManager {
       initializationOptions: {
         dbPath: dbUri.fsPath,
         workspaceRoots,
+        disableExecuteCommandProvider: true,
       },
       outputChannel: this.outputChannel,
       traceOutputChannel: this.outputChannel,
