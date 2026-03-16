@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { ClientManager, MultiRootMode } from './clientManager';
+import { PhpEtymonClient, MultiRootMode } from './phpEtymonClient';
 import { ensureDownloadedBinary } from './server/downloadedBinary';
 import { hardcodedDevRoot } from './server/platform';
 import { getDownloadedServerStatus } from './server/resolveServer';
@@ -17,7 +17,7 @@ interface RenameNamespaceResult {
   workspaceEdit?: import('vscode-languageclient').WorkspaceEdit;
 }
 
-let manager: ClientManager | undefined;
+let client: PhpEtymonClient | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
 let statusBar: vscode.StatusBarItem | undefined;
 
@@ -48,12 +48,12 @@ interface RefactoringCommandParams {
  */
 async function executeRefactoringCommand(params: RefactoringCommandParams): Promise<void> {
   const editor = vscode.window.activeTextEditor;
-  if (!editor || !manager || !outputChannel) {
+  if (!editor || !client || !outputChannel) {
     return;
   }
 
-  const client = manager.getClientForDocument(editor.document);
-  if (!client?.isRunning()) {
+  const lsClient = client.getClient();
+  if (!lsClient?.isRunning()) {
     vscode.window.showErrorMessage('PHP Etymon server is not running');
     return;
   }
@@ -64,7 +64,7 @@ async function executeRefactoringCommand(params: RefactoringCommandParams): Prom
   let info: any;
   if (params.getInfo) {
     try {
-      info = await client.sendRequest('workspace/executeCommand', {
+      info = await lsClient.sendRequest('workspace/executeCommand', {
         command: params.command,
         arguments: [uri, pos.line, pos.character],
       });
@@ -98,7 +98,7 @@ async function executeRefactoringCommand(params: RefactoringCommandParams): Prom
 
   let result: { workspaceEdit?: import('vscode-languageclient').WorkspaceEdit };
   try {
-    result = await client.sendRequest('workspace/executeCommand', {
+    result = await lsClient.sendRequest('workspace/executeCommand', {
       command: params.command,
       arguments: params.getCommandArgs(uri, pos, newValue),
     });
@@ -115,7 +115,7 @@ async function executeRefactoringCommand(params: RefactoringCommandParams): Prom
   }
 
   try {
-    const vsEdit = await client.protocol2CodeConverter.asWorkspaceEdit(edit);
+    const vsEdit = await lsClient.protocol2CodeConverter.asWorkspaceEdit(edit);
     if (!vsEdit) {
       vscode.window.showErrorMessage('PHP Etymon: Failed to convert workspace edit');
       return;
@@ -153,21 +153,21 @@ export async function activate(context: vscode.ExtensionContext) {
   status.hide();
   context.subscriptions.push(status);
 
-  manager = new ClientManager(context, ch, status);
+  client = PhpEtymonClient.getInstance(context, ch, status);
 
   const cfg = vscode.workspace.getConfiguration('php-etymon');
   const modeRaw = cfg.get<string>('multiRootMode')?.trim() || 'perFolder';
   const mode: MultiRootMode = ['perFolder', 'shared'].includes(modeRaw) 
     ? modeRaw as MultiRootMode 
     : 'perFolder';
-  manager.setMode(mode);
+  client.setMode(mode);
 
   const restartDisposable = vscode.commands.registerCommand('php-etymon.restartServer', async () => {
-    if (!manager) {
+    if (!client) {
       return;
     }
-    ch.appendLine('Restarting PHP Etymon server(s)...');
-    await manager.restartAll();
+    ch.appendLine('Restarting PHP Etymon server...');
+    await client.restart();
   });
   context.subscriptions.push(restartDisposable);
 
@@ -197,23 +197,56 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(showReferencesDisposable);
 
   const reindexDisposable = vscode.commands.registerCommand('php-etymon.reindexProject', async () => {
-    if (!manager) {
+    if (!client) {
       return;
     }
 
-    const editor = vscode.window.activeTextEditor;
-    const client = editor ? manager.getClientForDocument(editor.document) : manager.getAllClients()[0];
-
-    if (!client?.isRunning()) {
+    const lsClient = client.getAllClients()[0];
+    if (!lsClient?.isRunning()) {
       vscode.window.showErrorMessage('PHP Etymon server is not running');
       return;
     }
 
-    try {
-      ch.appendLine('Executing reindex command...');
-      await client.sendRequest('workspace/executeCommand', {
-        command: 'php-etymon.internal.reindexProject',
+    const roots = client.getWorkspaceRoots();
+    if (roots.length === 0) {
+      vscode.window.showErrorMessage('No workspace roots found');
+      return;
+    }
+
+    let targetRoot: string | undefined;
+
+    if (roots.length > 1) {
+      const items: vscode.QuickPickItem[] = [
+        { label: 'All roots', description: 'Reindex all workspace roots' },
+        ...roots.map((root: string) => ({ label: root, description: 'Reindex this root only' }))
+      ];
+
+      const selected = await vscode.window.showQuickPick(items, {
+        placeHolder: 'Select workspace root to reindex'
       });
+
+      if (!selected) {
+        return;
+      }
+
+      if (selected.label !== 'All roots') {
+        targetRoot = selected.label;
+      }
+    }
+
+    try {
+      if (targetRoot) {
+        ch.appendLine(`Executing reindex command for ${targetRoot}...`);
+        await lsClient.sendRequest('workspace/executeCommand', {
+          command: 'php-etymon.internal.reindexProject',
+          arguments: [{ root: targetRoot }]
+        });
+      } else {
+        ch.appendLine('Executing reindex command for all roots...');
+        await lsClient.sendRequest('workspace/executeCommand', {
+          command: 'php-etymon.internal.reindexProject',
+        });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       ch.appendLine(`Reindex command failed: ${message}`);
@@ -325,9 +358,9 @@ export async function activate(context: vscode.ExtensionContext) {
     const storageUri = getStorageUri();
     const current = storageUri ? await getDownloadedServerStatus(storageUri.fsPath) : { binaryPath: undefined, version: undefined };
     
-    if (manager) {
-      statusLines.push(`Mode: ${manager.getMode()}`);
-      statusLines.push(`Active clients: ${manager.getAllClients().length}`);
+    if (client) {
+      statusLines.push(`Mode: ${client.getMode()}`);
+      statusLines.push(`Active clients: ${client.getAllClients().length}`);
     }
 
     statusLines.push('');
@@ -340,17 +373,13 @@ export async function activate(context: vscode.ExtensionContext) {
   });
   context.subscriptions.push(showServerStatusDisposable);
 
-  vscode.workspace.onDidChangeWorkspaceFolders(async (event) => {
-    if (!manager) {
+  vscode.workspace.onDidChangeWorkspaceFolders(async () => {
+    if (!client) {
       return;
     }
     try {
-      for (const folder of event.removed) {
-        await manager.stopForFolder(folder);
-      }
-      for (const folder of event.added) {
-        await manager.startForFolder(folder);
-      }
+      // Restart all clients when workspace folders change
+      await client.restart();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       ch.appendLine(`Workspace folders change handling failed: ${message}`);
@@ -358,7 +387,7 @@ export async function activate(context: vscode.ExtensionContext) {
   });
 
   vscode.workspace.onDidChangeConfiguration(async (event) => {
-    if (!manager || !event.affectsConfiguration('php-etymon.multiRootMode')) {
+    if (!client || !event.affectsConfiguration('php-etymon.multiRootMode')) {
       return;
     }
     
@@ -367,12 +396,12 @@ export async function activate(context: vscode.ExtensionContext) {
     const newMode: MultiRootMode = ['perFolder', 'shared'].includes(newModeRaw) 
       ? newModeRaw as MultiRootMode 
       : 'perFolder';
-    const currentMode = manager.getMode();
+    const currentMode = client.getMode();
     
     if (newMode !== currentMode) {
       ch.appendLine(`Multi-root mode changed from ${currentMode} to ${newMode}, restarting clients...`);
-      manager.setMode(newMode);
-      await manager.restartAll();
+      client.setMode(newMode);
+      await client.restart();
     }
   });
 
@@ -382,7 +411,7 @@ export async function activate(context: vscode.ExtensionContext) {
     return;
   }
 
-  manager.startAll(folders).catch((error) => {
+  client.start(folders).catch((error) => {
     ch.appendLine(`Failed to start PHP Etymon client(s): ${error}`);
   });
 }
@@ -391,7 +420,7 @@ export async function activate(context: vscode.ExtensionContext) {
  * Deactivates the PHP Etymon extension and stops all language server clients.
  */
 export async function deactivate() {
-  if (manager) {
-    await manager.stopAll();
+  if (client) {
+    await client.stop();
   }
 }

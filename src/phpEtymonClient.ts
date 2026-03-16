@@ -1,0 +1,312 @@
+import * as vscode from 'vscode';
+import * as cp from 'child_process';
+import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
+import { ResolveServerConfig, resolveServerBlocking } from './server/resolveServer';
+import { ResolvedServer } from './server/types';
+
+export type MultiRootMode = 'perFolder' | 'shared';
+
+type ClientState = {
+  client: LanguageClient;
+  serverProcess: cp.ChildProcess | undefined;
+  resolvedServer: ResolvedServer;
+  folder: vscode.WorkspaceFolder;
+};
+
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5000;
+const PROGRESS_UPDATE_DEBOUNCE_MS = 200;
+
+/**
+ * Singleton manager for the single PHP Etymon language server client.
+ */
+class PhpEtymonClient {
+  private client: ClientState | undefined;
+  private mode: MultiRootMode = 'perFolder';
+  private pendingStart: Promise<void> | undefined;
+  private phpCheckCache: Map<string, boolean> = new Map();
+  
+  private constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly outputChannel: vscode.OutputChannel,
+    private readonly statusBar: vscode.StatusBarItem,
+  ) {}
+
+  static instance: PhpEtymonClient | undefined;
+
+  static getInstance(
+    context: vscode.ExtensionContext,
+    outputChannel: vscode.OutputChannel,
+    statusBar: vscode.StatusBarItem,
+  ): PhpEtymonClient {
+    if (!this.instance) {
+      this.instance = new PhpEtymonClient(context, outputChannel, statusBar);
+    }
+    return this.instance;
+  }
+
+  setMode(mode: MultiRootMode): void {
+    this.mode = mode;
+  }
+
+  getMode(): MultiRootMode {
+    return this.mode;
+  }
+
+  getWorkspaceRoots(): string[] {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders) {
+      return [];
+    }
+    return folders.map(f => f.uri.fsPath);
+  }
+
+  getClient(): LanguageClient | undefined {
+    return this.client?.client;
+  }
+
+  getAllClients(): LanguageClient[] {
+    return this.client ? [this.client.client] : [];
+  }
+
+  async start(folders: readonly vscode.WorkspaceFolder[]): Promise<void> {
+    if (this.pendingStart) {
+      return this.pendingStart;
+    }
+
+    this.pendingStart = this._doStart(folders);
+    try {
+      await this.pendingStart;
+    } finally {
+      this.pendingStart = undefined;
+    }
+  }
+
+  private async _doStart(folders: readonly vscode.WorkspaceFolder[]): Promise<void> {
+    if (this.client) {
+      return;
+    }
+
+    const phpFolders = [];
+    for (const folder of folders) {
+      if (await this.hasPhpFiles(folder)) {
+        phpFolders.push(folder);
+      }
+    }
+
+    if (phpFolders.length === 0) {
+      this.outputChannel.appendLine('No PHP folders found for PHP Etymon');
+      return;
+    }
+
+    const firstFolder = phpFolders[0];
+    const cfg = vscode.workspace.getConfiguration('php-etymon', firstFolder);
+    const storageUri = this.context.globalStorageUri ?? this.context.storageUri;
+    if (!storageUri) {
+      this.outputChannel.appendLine('Cannot start PHP Etymon: no storage URI');
+      return;
+    }
+
+    const resolverCfg: ResolveServerConfig = {
+      serverRoot: cfg.get<string>('serverRoot')?.trim() ?? '',
+      serverPath: cfg.get<string>('serverPath')?.trim() ?? '',
+      globalStorageFsPath: storageUri.fsPath,
+      autoUpdate: cfg.get<boolean>('server.autoUpdate') ?? true,
+      pinnedVersion: cfg.get<string>('server.version')?.trim() ?? '',
+      repo: cfg.get<string>('server.githubRepo')?.trim() ?? '',
+      channel: (cfg.get<string>('server.channel')?.trim() || 'stable') as 'stable',
+    };
+
+    const resolved = await resolveServerBlocking(resolverCfg, (msg) => this.outputChannel.appendLine(msg));
+    if (!resolved) {
+      this.outputChannel.appendLine('Failed to resolve PHP Etymon server');
+      return;
+    }
+
+    const dbUri = vscode.Uri.joinPath(storageUri, 'shared', 'php-etymon.db');
+    const workspaceRoots = phpFolders.map((f) => f.uri.fsPath);
+
+    const clientOptions: LanguageClientOptions = {
+      documentSelector: [{ scheme: 'file', language: 'php' }],
+      workspaceFolder: firstFolder,
+      initializationOptions: {
+        dbPath: dbUri.fsPath,
+        workspaceRoots,
+        multiRootMode: this.mode,
+      },
+      outputChannel: this.outputChannel,
+      traceOutputChannel: this.outputChannel,
+    };
+
+    // Create state first without client
+    const state: ClientState = {
+      client: null as any, // Will be set below
+      serverProcess: undefined,
+      resolvedServer: resolved,
+      folder: firstFolder,
+    };
+
+    // Now create client with proper server options
+    const clientName = this.mode === 'shared' ? 'php-etymon-shared' : 'php-etymon-perfolder';
+    const clientDisplayName = `PHP Etymon (${this.mode})`;
+    state.client = new LanguageClient(clientName, clientDisplayName, this.createServerOptions(resolved, state), clientOptions);
+
+    this.outputChannel.appendLine(`Starting PHP Etymon in ${this.mode} mode for ${phpFolders.length} folders`);
+    this.context.subscriptions.push(state.client);
+
+    this.setupProgressHandling(state.client);
+
+    await state.client.start();
+
+    this.client = state;
+  }
+
+  private createServerOptions(resolved: ResolvedServer, state: ClientState): ServerOptions {
+    return async (): Promise<any> => {
+      const spawnOptions: cp.SpawnOptions = resolved.cwd 
+        ? { cwd: resolved.cwd, stdio: ['pipe', 'pipe', 'pipe'] } 
+        : { stdio: ['pipe', 'pipe', 'pipe'] };
+      const proc = cp.spawn(resolved.command, resolved.args, spawnOptions);
+      
+      // Store the process reference for cleanup
+      state.serverProcess = proc;
+
+      proc.on('error', (error: Error) => {
+        this.outputChannel.appendLine(`Server process error: ${error}`);
+      });
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        try {
+          this.outputChannel.appendLine(String(chunk));
+        } catch {}
+      });
+      proc.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+        this.outputChannel.appendLine(`Server exited: code=${code} signal=${signal}`);
+        // Clear the process reference when it exits
+        if (state.serverProcess === proc) {
+          state.serverProcess = undefined;
+        }
+      });
+
+      if (!proc.stdout || !proc.stdin) {
+        throw new Error('Failed to start server: stdio not available');
+      }
+
+      return {
+        reader: proc.stdout,
+        writer: proc.stdin,
+      };
+    };
+  }
+
+  private setupProgressHandling(client: LanguageClient): void {
+    let progressTitle = 'Indexing PHP project';
+    let progressTimeout: NodeJS.Timeout | undefined;
+
+    const debouncedUpdate = (updateFn: () => void) => {
+      if (progressTimeout) {
+        clearTimeout(progressTimeout);
+      }
+      progressTimeout = setTimeout(updateFn, PROGRESS_UPDATE_DEBOUNCE_MS);
+    };
+
+    client.onNotification('$/progress', (params: any) => {
+      if (params.token?.data?.stage === 'indexing') {
+        debouncedUpdate(() => {
+          const percentage = params.token.data.percentage ?? 0;
+          const message = params.token.data.message ?? '';
+          
+          this.statusBar.text = `$(loading~spin) ${progressTitle}`;
+          this.statusBar.tooltip = `${progressTitle}: ${percentage}%${message ? ` - ${message}` : ''}`;
+          this.statusBar.show();
+        });
+      }
+    });
+
+    client.onNotification('$/progress/end', (params: any) => {
+      if (params.token?.data?.stage === 'indexing') {
+        debouncedUpdate(() => {
+          this.statusBar.hide();
+        });
+      }
+    });
+  }
+
+  private async hasPhpFiles(folder: vscode.WorkspaceFolder): Promise<boolean> {
+    const cacheKey = folder.uri.toString();
+    
+    if (this.phpCheckCache.has(cacheKey)) {
+      return this.phpCheckCache.get(cacheKey)!;
+    }
+    
+    // Fast path: check for composer.json
+    try {
+      const composerUri = vscode.Uri.joinPath(folder.uri, 'composer.json');
+      await vscode.workspace.fs.stat(composerUri);
+      this.phpCheckCache.set(cacheKey, true);
+      return true;
+    } catch {
+      // composer.json doesn't exist, check for PHP files
+    }
+
+    const hasPhp = (await vscode.workspace.findFiles(
+      new vscode.RelativePattern(folder, '**/*.php'), 
+      '{**/vendor/**,**/.git/**}', 
+      1
+    )).length > 0;
+    
+    this.phpCheckCache.set(cacheKey, hasPhp);
+    return hasPhp;
+  }
+
+  async stop(): Promise<void> {
+    // Clear all pending operations
+    this.phpCheckCache.clear();
+    
+    if (this.client) {
+      await this.stopClientState(this.client);
+      this.client = undefined;
+    }
+  }
+
+  private async stopClientState(state: ClientState): Promise<void> {
+    // Kill the server process if it exists
+    if (state.serverProcess && state.serverProcess.exitCode === null) {
+      try {
+        this.outputChannel.appendLine(`Killing server process (PID: ${state.serverProcess.pid})`);
+        state.serverProcess.kill('SIGTERM');
+        // Give it a moment to terminate gracefully
+        await new Promise(resolve => setTimeout(resolve, GRACEFUL_SHUTDOWN_TIMEOUT_MS));
+        // If still running, force kill
+        if (state.serverProcess.exitCode === null) {
+          this.outputChannel.appendLine(`Force killing server process (PID: ${state.serverProcess.pid})`);
+          state.serverProcess.kill('SIGKILL');
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.outputChannel.appendLine(`Failed to kill server process: ${message}`);
+      }
+    }
+    
+    // Stop the language client
+    await state.client.stop();
+  }
+
+  async restart(): Promise<void> {
+    try {
+      await this.stop();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.outputChannel.appendLine(`Error during stop: ${message}`);
+    }
+    const folders = vscode.workspace.workspaceFolders;
+    if (folders) {
+      try {
+        await this.start(folders);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.outputChannel.appendLine(`Error during start: ${message}`);
+      }
+    }
+  }
+}
+
+export { PhpEtymonClient };
