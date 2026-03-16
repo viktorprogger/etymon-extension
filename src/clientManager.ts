@@ -6,7 +6,7 @@ import { resolveServerBlocking, ResolveServerConfig } from './server/resolveServ
 
 const PROGRESS_UPDATE_DEBOUNCE_MS = 150;
 const STATUS_BAR_HIDE_DELAY_MS = 300;
-const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 1000;
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 8000;
 
 /**
  * Multi-root workspace mode.
@@ -251,7 +251,6 @@ export class ClientManager {
       initializationOptions: {
         dbPath: dbUri.fsPath,
         workspaceRoots,
-        disableExecuteCommandProvider: true,
       },
       outputChannel: this.outputChannel,
       traceOutputChannel: this.outputChannel,
@@ -465,14 +464,14 @@ export class ClientManager {
 
   private async stopClientState(state: FolderClientState): Promise<void> {
     // Kill the server process if it exists
-    if (state.serverProcess && !state.serverProcess.killed) {
+    if (state.serverProcess && state.serverProcess.exitCode === null) {
       try {
         this.outputChannel.appendLine(`Killing server process (PID: ${state.serverProcess.pid})`);
         state.serverProcess.kill('SIGTERM');
         // Give it a moment to terminate gracefully
         await new Promise(resolve => setTimeout(resolve, GRACEFUL_SHUTDOWN_TIMEOUT_MS));
         // If still running, force kill
-        if (!state.serverProcess.killed) {
+        if (state.serverProcess.exitCode === null) {
           this.outputChannel.appendLine(`Force killing server process (PID: ${state.serverProcess.pid})`);
           state.serverProcess.kill('SIGKILL');
         }
