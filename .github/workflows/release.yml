@@ -1,4 +1,4 @@
-name: Etymon Extension Release
+name: PHP Etymon Release
 
 on:
   push:
@@ -41,7 +41,7 @@ jobs:
             *.vsix
 
       - name: Publish to VS Code Marketplace
-        if: ${{ secrets.VSCE_PAT }}
+        if: secrets.VSCE_PAT != ''
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: npx vsce publish --pat "$VSCE_PAT" --no-git-tag-version

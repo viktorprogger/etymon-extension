@@ -145,7 +145,7 @@ export class ClientManager {
       return;
     }
 
-    const cfg = vscode.workspace.getConfiguration('etymon', folder);
+    const cfg = vscode.workspace.getConfiguration('php-etymon', folder);
     const storageUri = this.context.globalStorageUri ?? this.context.storageUri;
     if (!storageUri) {
       this.outputChannel.appendLine(`Cannot start client for ${folder.name}: no storage URI`);
@@ -168,7 +168,7 @@ export class ClientManager {
       return;
     }
 
-    const dbUri = vscode.Uri.joinPath(storageUri, folder.name, 'etymon.db');
+    const dbUri = vscode.Uri.joinPath(storageUri, folder.name, 'php-etymon.db');
     
     const clientOptions: LanguageClientOptions = {
       documentSelector: [{ scheme: 'file', language: 'php', pattern: `${folder.uri.fsPath}/**/*` }],
@@ -191,9 +191,9 @@ export class ClientManager {
     this.clients.set(key, state);
 
     // Now create client with proper server options
-    state.client = new LanguageClient(`etymon-${folder.name}`, `Etymon (${folder.name})`, this.createServerOptions(resolved, state), clientOptions);
+    state.client = new LanguageClient(`php-etymon-${folder.name}`, `PHP Etymon (${folder.name})`, this.createServerOptions(resolved, state), clientOptions);
 
-    this.outputChannel.appendLine(`Starting Etymon for folder: ${folder.name} (${folder.uri.fsPath})`);
+    this.outputChannel.appendLine(`Starting PHP Etymon for folder: ${folder.name} (${folder.uri.fsPath})`);
     this.context.subscriptions.push(state.client);
 
     this.setupProgressHandling(state.client, folder.name);
@@ -219,7 +219,7 @@ export class ClientManager {
     }
 
     const firstFolder = phpFolders[0];
-    const cfg = vscode.workspace.getConfiguration('etymon', firstFolder);
+    const cfg = vscode.workspace.getConfiguration('php-etymon', firstFolder);
     const storageUri = this.context.globalStorageUri ?? this.context.storageUri;
     if (!storageUri) {
       this.outputChannel.appendLine('Cannot start shared client: no storage URI');
@@ -242,7 +242,7 @@ export class ClientManager {
       return;
     }
 
-    const dbUri = vscode.Uri.joinPath(storageUri, 'shared', 'etymon.db');
+    const dbUri = vscode.Uri.joinPath(storageUri, 'shared', 'php-etymon.db');
     const workspaceRoots = phpFolders.map((f) => f.uri.fsPath);
 
     const clientOptions: LanguageClientOptions = {
@@ -266,9 +266,9 @@ export class ClientManager {
     };
 
     // Now create client with proper server options
-    state.client = new LanguageClient('etymon-shared', 'Etymon (Shared)', this.createServerOptions(resolved, state), clientOptions);
+    state.client = new LanguageClient('php-etymon-shared', 'PHP Etymon (Shared)', this.createServerOptions(resolved, state), clientOptions);
 
-    this.outputChannel.appendLine(`Starting Etymon in shared mode for ${phpFolders.length} folders`);
+    this.outputChannel.appendLine(`Starting PHP Etymon in shared mode for ${phpFolders.length} folders`);
     this.context.subscriptions.push(state.client);
 
     this.setupProgressHandling(state.client, 'Shared');
@@ -329,7 +329,7 @@ export class ClientManager {
     client.onNotification('$/progress', (params: any) => {
       try {
         const token = params?.token?.value ?? params?.token;
-        if (token !== 'etymon-index') {
+        if (token !== 'php-etymon-index') {
           return;
         }
 
@@ -338,7 +338,7 @@ export class ClientManager {
         if (kind === 'begin') {
           progressTitle = String(value?.title ?? progressTitle);
           debouncedUpdate(() => {
-            this.statusBar.text = `Etymon (${folderName}): ${progressTitle} 0%`;
+            this.statusBar.text = `PHP Etymon (${folderName}): ${progressTitle} 0%`;
             this.statusBar.tooltip = String(value?.message ?? progressTitle);
             this.statusBar.show();
           });
@@ -348,7 +348,7 @@ export class ClientManager {
           const pct = typeof value?.percentage === 'number' ? value.percentage : undefined;
           const msg = typeof value?.message === 'string' ? value.message : 'Reindexing...';
           debouncedUpdate(() => {
-            this.statusBar.text = pct !== undefined ? `Etymon (${folderName}): ${progressTitle} ${pct}%` : `Etymon (${folderName}): ${progressTitle}`;
+            this.statusBar.text = pct !== undefined ? `PHP Etymon (${folderName}): ${progressTitle} ${pct}%` : `PHP Etymon (${folderName}): ${progressTitle}`;
             this.statusBar.tooltip = msg;
             this.statusBar.show();
           });
@@ -360,7 +360,7 @@ export class ClientManager {
             clearTimeout(progressTimeout);
             progressTimeout = undefined;
           }
-          this.statusBar.text = `Etymon (${folderName}): ${progressTitle} done`;
+          this.statusBar.text = `PHP Etymon (${folderName}): ${progressTitle} done`;
           this.statusBar.tooltip = msg;
           this.statusBar.show();
           setTimeout(() => this.statusBar.hide(), STATUS_BAR_HIDE_DELAY_MS);

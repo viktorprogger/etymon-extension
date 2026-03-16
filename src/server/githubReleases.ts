@@ -75,7 +75,7 @@ const makeRequest = (urlString: string, headers: Record<string, string>, redirec
 
 export const fetchJson = async <T>(url: string): Promise<T> => {
   const headers = {
-    'User-Agent': 'etymon-vscode-extension',
+    'User-Agent': 'php-etymon-vscode-extension',
     Accept: 'application/vnd.github+json',
   };
   const res = await makeRequest(url, headers);
@@ -109,7 +109,7 @@ export const fetchRelease = async (repo: string, desiredTag: string | undefined)
 
 export const downloadToFile = async (url: string, destination: string): Promise<void> => {
   const headers = {
-    'User-Agent': 'etymon-vscode-extension',
+    'User-Agent': 'php-etymon-vscode-extension',
     Accept: 'application/octet-stream',
   };
   const res = await makeRequest(url, headers);

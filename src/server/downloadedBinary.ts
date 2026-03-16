@@ -8,7 +8,7 @@ import { getPlatformInfo, normalizeTagToVersion } from './platform';
 import { GitHubRelease, InstallMetadata } from './types';
 import { getStoragePaths, pathExists, readInstallMetadata, writeInstallMetadata } from './storage';
 
-const defaultRepo = 'viktorprogger/etymon';
+const defaultRepo = 'viktorprogger/php-etymon';
 
 export type DownloadConfig = {
   autoUpdate: boolean;
@@ -53,7 +53,7 @@ const resolveRelease = async (cfg: DownloadConfig): Promise<{ release: GitHubRel
 
 const computeArchiveName = (tag: string, osTitle: string, archTitle: string, archiveExt: string): { archiveName: string; version: string } => {
   const version = normalizeTagToVersion(tag);
-  return { archiveName: `etymon_${version}_${osTitle}_${archTitle}.${archiveExt}`, version };
+  return { archiveName: `php-etymon_${version}_${osTitle}_${archTitle}.${archiveExt}`, version };
 };
 
 const ensureInstalledRelease = async (

@@ -6,7 +6,7 @@ import * as path from 'path';
 test('getStoragePaths returns correct structure', () => {
   const basePath = '/test/storage';
   const platformKey = 'linux-x64';
-  const binaryName = 'etymon';
+  const binaryName = 'php-etymon';
   
   const paths = getStoragePaths(basePath, platformKey, binaryName);
   
@@ -18,7 +18,7 @@ test('getStoragePaths returns correct structure', () => {
 test('getStoragePaths uses path.join correctly', () => {
   const basePath = '/test/storage';
   const platformKey = 'darwin-arm64';
-  const binaryName = 'etymon';
+  const binaryName = 'php-etymon';
   
   const paths = getStoragePaths(basePath, platformKey, binaryName);
   
@@ -29,7 +29,7 @@ test('getStoragePaths uses path.join correctly', () => {
 
 test('getStoragePaths handles different platform keys', () => {
   const basePath = '/test';
-  const binaryName = 'etymon';
+  const binaryName = 'php-etymon';
   
   const platforms = ['linux-x64', 'darwin-arm64', 'win32-x64'];
   

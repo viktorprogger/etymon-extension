@@ -3,7 +3,7 @@
 .github/**
 src/**
 *.vsix
-.php-lsp.db
+.php-etymon.db
 out/**/*.map
 icon.svg
 test*.php

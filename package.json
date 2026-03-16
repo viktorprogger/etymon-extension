@@ -1,19 +1,19 @@
 {
-  "name": "etymon",
-  "displayName": "Etymon",
-  "description": "Etymon PHP language server client for VS Code",
-  "version": "0.1.14",
+  "name": "php-etymon",
+  "displayName": "PHP Etymon",
+  "description": "PHP Etymon language server client for VS Code",
+  "version": "0.1.16",
   "publisher": "viktorprogger",
   "icon": "icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/viktorprogger/php-lsp-extension.git"
+    "url": "https://github.com/viktorprogger/php-etymon-vscode.git"
   },
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/viktorprogger/php-lsp-extension/issues"
+    "url": "https://github.com/viktorprogger/php-etymon-vscode/issues"
   },
-  "homepage": "https://github.com/viktorprogger/php-lsp-extension",
+  "homepage": "https://github.com/viktorprogger/php-etymon-vscode",
   "engines": {
     "vscode": "^1.83.0"
   },
@@ -23,7 +23,7 @@
   "keywords": [
     "php",
     "lsp",
-    "etymon"
+    "php-etymon"
   ],
   "activationEvents": [
     "workspaceContains:**/*.php",
@@ -33,49 +33,49 @@
   "contributes": {
     "commands": [
       {
-        "command": "etymon.restartServer",
-        "title": "Etymon: Restart Server"
+        "command": "php-etymon.restartServer",
+        "title": "PHP Etymon: Restart Server"
       },
       {
-        "command": "etymon.reindexProject",
-        "title": "Etymon: Reindex Project"
+        "command": "php-etymon.reindexProject",
+        "title": "PHP Etymon: Reindex Project"
       },
       {
-        "command": "etymon.moveClass",
-        "title": "Etymon: Move Class"
+        "command": "php-etymon.moveClass",
+        "title": "PHP Etymon: Move Class"
       },
       {
-        "command": "etymon.renameNamespace",
-        "title": "Etymon: Rename Namespace"
+        "command": "php-etymon.renameNamespace",
+        "title": "PHP Etymon: Rename Namespace"
       },
       {
-        "command": "etymon.updateServerNow",
-        "title": "Etymon: Update Server Now"
+        "command": "php-etymon.updateServerNow",
+        "title": "PHP Etymon: Update Server Now"
       },
       {
-        "command": "etymon.showServerStatus",
-        "title": "Etymon: Show Server Status"
+        "command": "php-etymon.showServerStatus",
+        "title": "PHP Etymon: Show Server Status"
       }
     ],
     "configuration": {
-      "title": "Etymon",
+      "title": "PHP Etymon",
       "properties": {
-        "etymon.serverPath": {
+        "php-etymon.serverPath": {
           "type": "string",
           "default": "",
-          "description": "Path to Etymon server binary. If empty, the extension tries the dev go run override, then this path, then downloads the latest release binary."
+          "description": "Path to PHP Etymon server binary. If empty, the extension tries the dev go run override, then this path, then downloads the latest release binary."
         },
-        "etymon.serverRoot": {
+        "php-etymon.serverRoot": {
           "type": "string",
           "default": "",
-          "description": "Optional path to Etymon Go sources (used as cwd for go run ./main.go)."
+          "description": "Optional path to PHP Etymon Go sources (used as cwd for go run ./main.go)."
         },
-        "etymon.server.autoUpdate": {
+        "php-etymon.server.autoUpdate": {
           "type": "boolean",
           "default": true,
-          "description": "Silently download the latest stable Etymon server when available."
+          "description": "Silently download the latest stable PHP Etymon server when available."
         },
-        "etymon.server.channel": {
+        "php-etymon.server.channel": {
           "type": "string",
           "enum": [
             "stable"
@@ -83,7 +83,7 @@
           "default": "stable",
           "description": "Server update channel. Only stable is supported for now."
         },
-        "etymon.multiRootMode": {
+        "php-etymon.multiRootMode": {
           "type": "string",
           "enum": [
             "perFolder",
@@ -92,15 +92,15 @@
           "default": "perFolder",
           "description": "Multi-root workspace mode. 'perFolder': separate LSP process and index per folder (default). 'shared': single LSP process with combined index for all folders."
         },
-        "etymon.server.version": {
+        "php-etymon.server.version": {
           "type": "string",
           "default": "",
-          "description": "Specific Etymon server version to use. Leave empty to track the latest stable release tag."
+          "description": "Specific PHP Etymon server version to use. Leave empty to track the latest stable release tag."
         },
-        "etymon.server.githubRepo": {
+        "php-etymon.server.githubRepo": {
           "type": "string",
-          "default": "viktorprogger/etymon",
-          "description": "GitHub repository that hosts Etymon server releases."
+          "default": "viktorprogger/php-etymon",
+          "description": "GitHub repository that hosts PHP Etymon server releases."
         }
       }
     }

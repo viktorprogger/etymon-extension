@@ -31,7 +31,7 @@ export const getPlatformInfo = (): PlatformInfo => {
 
   const osTitle = osTitleMap[platform] ?? 'Linux';
   const archiveExt: 'tar.gz' | 'zip' = platform === 'win32' ? 'zip' : 'tar.gz';
-  const binaryName = platform === 'win32' ? 'etymon.exe' : 'etymon';
+  const binaryName = platform === 'win32' ? 'php-etymon.exe' : 'php-etymon';
 
   return {
     platformKey,
@@ -43,7 +43,7 @@ export const getPlatformInfo = (): PlatformInfo => {
 };
 
 export const hardcodedDevRoot = (): string => {
-  return os.homedir() + '/projects/viktorprogger/php-lsp';
+  return os.homedir() + '/projects/viktorprogger/php-etymon';
 };
 
 export const normalizeTagToVersion = (tag: string): string => {
