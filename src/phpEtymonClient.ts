@@ -252,37 +252,51 @@ class PhpEtymonClient {
     };
 
     client.onNotification('$/progress', (params: any) => {
-      if (params.token?.data?.stage !== 'indexing') { return; }
-      lastPercentage = params.token.data.percentage ?? 0;
-      lastMessage = params.token.data.message ?? '';
+      const token = params?.token?.value ?? params?.token;
+      if (token !== 'php-etymon-index' && token !== 'php-etymon-reindex') { return; }
 
-      if (state === 'idle') {
-        state = 'waiting';
-        showTimer = setTimeout(() => {
-          showTimer = undefined;
+      const value = params?.value;
+      const kind = value?.kind;
+
+      if (kind === 'begin') {
+        if (state === 'idle') {
+          state = 'waiting';
+          showTimer = setTimeout(() => {
+            showTimer = undefined;
+            state = 'showing';
+            applyUpdate();
+            this.statusBar.show();
+          }, 500);
+        }
+        return;
+      }
+
+      if (kind === 'report') {
+        lastPercentage = typeof value.percentage === 'number' ? value.percentage : lastPercentage;
+        lastMessage = typeof value.message === 'string' ? value.message : lastMessage;
+
+        if (lastPercentage >= 100) {
+          onEnd();
+          return;
+        }
+
+        if (state === 'waiting') {
+          // cache only, visual update deferred until show
+        } else if (state === 'showing') {
+          scheduleUpdate();
+        } else if (state === 'finishing') {
+          // New progress during the post-completion hide window
+          clearTimers();
           state = 'showing';
           applyUpdate();
           this.statusBar.show();
-        }, 500);
-      } else if (state === 'waiting') {
-        // cache only, visual update deferred until show
-      } else if (state === 'showing') {
-        scheduleUpdate();
-      } else if (state === 'finishing') {
-        // New indexing started during the post-completion hide window
-        clearTimers();
-        state = 'showing';
-        applyUpdate();
-        this.statusBar.show();
+        }
+        return;
       }
 
-      if (lastPercentage >= 100) {
+      if (kind === 'end') {
         onEnd();
       }
-    });
-
-    client.onNotification('$/progress/end', (params: any) => {
-      if (params.token?.data?.stage === 'indexing') { onEnd(); }
     });
   }
 
