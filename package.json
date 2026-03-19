@@ -2,7 +2,7 @@
   "name": "php-etymon",
   "displayName": "PHP Etymon",
   "description": "PHP Etymon language server client for VS Code",
-  "version": "0.1.24",
+  "version": "0.1.0",
   "publisher": "viktorprogger",
   "icon": "icon.png",
   "repository": {
@@ -101,6 +101,19 @@
           "type": "string",
           "default": "viktorprogger/php-etymon",
           "description": "GitHub repository that hosts PHP Etymon server releases."
+        },
+        "php-etymon.verbosity": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "verbose"
+          ],
+          "enumDescriptions": [
+            "No debug output.",
+            "Show timing and memory usage for backend operations in the output channel."
+          ],
+          "default": "normal",
+          "description": "Output verbosity level. Set to 'verbose' to see per-operation timing and memory stats in the PHP Etymon output channel."
         }
       }
     }

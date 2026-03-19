@@ -37,6 +37,44 @@ interface RefactoringCommandParams {
   errorPrefix: string;
 }
 
+function isVerbose(): boolean {
+  const cfg = vscode.workspace.getConfiguration('php-etymon');
+  return cfg.get<string>('verbosity') === 'verbose';
+}
+
+/**
+ * Logs debug performance metrics for an operation (only in verbose mode).
+ */
+function logVerboseMetrics(
+  operation: string,
+  clientRoundtripMs: number,
+  editApplyMs: number,
+  serverMetrics?: any,
+) {
+  if (!outputChannel || !isVerbose()) return;
+
+  const parts: string[] = [];
+  if (serverMetrics?.durationMs !== undefined) {
+    parts.push(`server: ${serverMetrics.durationMs}ms`);
+  }
+  if (serverMetrics?.memoryUsedBytes !== undefined && serverMetrics.memoryUsedBytes > 0) {
+    parts.push(`memory: ${Math.round(serverMetrics.memoryUsedBytes / 1024)}KB`);
+  }
+  if (serverMetrics?.refCount !== undefined) {
+    parts.push(`${serverMetrics.refCount} refs`);
+  }
+  if (serverMetrics?.fileCount !== undefined) {
+    parts.push(`${serverMetrics.fileCount} files`);
+  }
+  if (serverMetrics?.editCount !== undefined) {
+    parts.push(`${serverMetrics.editCount} edits`);
+  }
+  parts.push(`roundtrip: ${clientRoundtripMs}ms`);
+  parts.push(`apply: ${editApplyMs}ms`);
+
+  outputChannel.appendLine(`[debug] ${operation}: ${parts.join(' | ')}`);
+}
+
 /**
  * Executes a refactoring command with common workflow:
  * 1. Get info from server (optional)
@@ -97,6 +135,8 @@ async function executeRefactoringCommand(params: RefactoringCommandParams): Prom
   }
 
   let result: { workspaceEdit?: import('vscode-languageclient').WorkspaceEdit };
+  const operationStartTime = Date.now();
+  
   try {
     result = await lsClient.sendRequest('workspace/executeCommand', {
       command: params.command,
@@ -104,9 +144,12 @@ async function executeRefactoringCommand(params: RefactoringCommandParams): Prom
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    outputChannel.appendLine(`${params.errorPrefix} failed: ${message}`);
     vscode.window.showErrorMessage(`${params.errorPrefix} failed: ${message}`);
     return;
   }
+
+  const operationDuration = Date.now() - operationStartTime;
 
   const edit = result?.workspaceEdit;
   if (!edit) {
@@ -114,13 +157,18 @@ async function executeRefactoringCommand(params: RefactoringCommandParams): Prom
     return;
   }
 
+  let editDuration = 0;
   try {
     const vsEdit = await lsClient.protocol2CodeConverter.asWorkspaceEdit(edit);
     if (!vsEdit) {
       vscode.window.showErrorMessage('PHP Etymon: Failed to convert workspace edit');
       return;
     }
+
+    const editStartTime = Date.now();
     const success = await vscode.workspace.applyEdit(vsEdit);
+    editDuration = Date.now() - editStartTime;
+
     if (!success) {
       vscode.window.showErrorMessage('PHP Etymon: Failed to apply workspace edit');
     }
@@ -128,7 +176,14 @@ async function executeRefactoringCommand(params: RefactoringCommandParams): Prom
     const message = error instanceof Error ? error.message : String(error);
     outputChannel.appendLine(`applyEdit failed: ${message}`);
     vscode.window.showErrorMessage(`PHP Etymon: Failed to apply edit: ${message}`);
+    return;
   }
+
+  const serverMetrics =
+    result && typeof result === 'object' && 'metrics' in result
+      ? (result as any).metrics
+      : undefined;
+  logVerboseMetrics(params.errorPrefix, operationDuration, editDuration, serverMetrics);
 }
 
 /**
@@ -140,7 +195,6 @@ export async function activate(context: vscode.ExtensionContext) {
   outputChannel = ch;
   context.subscriptions.push(ch);
   ch.appendLine('[PHP Etymon] Extension activated successfully');
-  ch.show();
 
   const getStorageUri = (): vscode.Uri | undefined => context.globalStorageUri ?? context.storageUri;
 
@@ -257,7 +311,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const moveClassDisposable = vscode.commands.registerCommand('php-etymon.moveClass', async () => {
     await executeRefactoringCommand({
-      command: 'php-etymon.internal.getMoveClassInfo',
+      command: 'php-etymon.internal.moveClass',
       getInfo: async (client, uri, pos) => {
         return await client.sendRequest('workspace/executeCommand', {
           command: 'php-etymon.internal.getMoveClassInfo',

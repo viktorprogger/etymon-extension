@@ -14,7 +14,6 @@ type ClientState = {
 };
 
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5000;
-const PROGRESS_UPDATE_DEBOUNCE_MS = 200;
 
 /**
  * Singleton manager for the single PHP Etymon language server client.
@@ -162,9 +161,14 @@ class PhpEtymonClient {
 
   private createServerOptions(resolved: ResolvedServer, state: ClientState): ServerOptions {
     return async (): Promise<any> => {
-      const spawnOptions: cp.SpawnOptions = resolved.cwd 
-        ? { cwd: resolved.cwd, stdio: ['pipe', 'pipe', 'pipe'] } 
-        : { stdio: ['pipe', 'pipe', 'pipe'] };
+      const cfg = vscode.workspace.getConfiguration('php-etymon');
+      const verbose = cfg.get<string>('verbosity') === 'verbose';
+      const env = verbose
+        ? { ...process.env, PHP_LSP_LOG_LEVEL: 'debug' }
+        : process.env;
+      const spawnOptions: cp.SpawnOptions = resolved.cwd
+        ? { cwd: resolved.cwd, stdio: ['pipe', 'pipe', 'pipe'], env }
+        : { stdio: ['pipe', 'pipe', 'pipe'], env };
       const proc = cp.spawn(resolved.command, resolved.args, spawnOptions);
       
       // Store the process reference for cleanup
@@ -198,35 +202,87 @@ class PhpEtymonClient {
   }
 
   private setupProgressHandling(client: LanguageClient): void {
-    let progressTitle = 'Indexing PHP project';
-    let progressTimeout: NodeJS.Timeout | undefined;
+    const progressTitle = 'Indexing PHP project';
+    // State machine: idle → waiting (show pending) → showing → finishing (hide pending) → idle
+    let state: 'idle' | 'waiting' | 'showing' | 'finishing' = 'idle';
+    let showTimer: NodeJS.Timeout | undefined;
+    let hideTimer: NodeJS.Timeout | undefined;
+    let updateTimer: NodeJS.Timeout | undefined;
+    let lastPercentage = 0;
+    let lastMessage = '';
 
-    const debouncedUpdate = (updateFn: () => void) => {
-      if (progressTimeout) {
-        clearTimeout(progressTimeout);
+    const clearTimers = () => {
+      if (showTimer) { clearTimeout(showTimer); showTimer = undefined; }
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = undefined; }
+      if (updateTimer) { clearTimeout(updateTimer); updateTimer = undefined; }
+    };
+
+    const goIdle = () => {
+      clearTimers();
+      this.statusBar.hide();
+      state = 'idle';
+    };
+
+    const applyUpdate = () => {
+      if (updateTimer) { clearTimeout(updateTimer); updateTimer = undefined; }
+      this.statusBar.text = `$(loading~spin) ${progressTitle}: ${lastPercentage}%`;
+      this.statusBar.tooltip = `${progressTitle}: ${lastPercentage}%${lastMessage ? ` - ${lastMessage}` : ''}`;
+    };
+
+    const scheduleUpdate = () => {
+      if (updateTimer) { clearTimeout(updateTimer); }
+      updateTimer = setTimeout(() => {
+        updateTimer = undefined;
+        this.statusBar.text = `$(loading~spin) ${progressTitle}: ${lastPercentage}%`;
+        this.statusBar.tooltip = `${progressTitle}: ${lastPercentage}%${lastMessage ? ` - ${lastMessage}` : ''}`;
+      }, 200);
+    };
+
+    const onEnd = () => {
+      if (state === 'waiting') {
+        // Indexing finished before the 500ms threshold — never show
+        goIdle();
+      } else if (state === 'showing') {
+        applyUpdate();
+        this.statusBar.text = `$(check) ${progressTitle}: 100%`;
+        state = 'finishing';
+        hideTimer = setTimeout(goIdle, 3000);
       }
-      progressTimeout = setTimeout(updateFn, PROGRESS_UPDATE_DEBOUNCE_MS);
+      // idle / finishing: no-op
     };
 
     client.onNotification('$/progress', (params: any) => {
-      if (params.token?.data?.stage === 'indexing') {
-        debouncedUpdate(() => {
-          const percentage = params.token.data.percentage ?? 0;
-          const message = params.token.data.message ?? '';
-          
-          this.statusBar.text = `$(loading~spin) ${progressTitle}`;
-          this.statusBar.tooltip = `${progressTitle}: ${percentage}%${message ? ` - ${message}` : ''}`;
+      if (params.token?.data?.stage !== 'indexing') { return; }
+      lastPercentage = params.token.data.percentage ?? 0;
+      lastMessage = params.token.data.message ?? '';
+
+      if (state === 'idle') {
+        state = 'waiting';
+        showTimer = setTimeout(() => {
+          showTimer = undefined;
+          state = 'showing';
+          applyUpdate();
           this.statusBar.show();
-        });
+        }, 500);
+      } else if (state === 'waiting') {
+        // cache only, visual update deferred until show
+      } else if (state === 'showing') {
+        scheduleUpdate();
+      } else if (state === 'finishing') {
+        // New indexing started during the post-completion hide window
+        clearTimers();
+        state = 'showing';
+        applyUpdate();
+        this.statusBar.show();
+      }
+
+      if (lastPercentage >= 100) {
+        onEnd();
       }
     });
 
     client.onNotification('$/progress/end', (params: any) => {
-      if (params.token?.data?.stage === 'indexing') {
-        debouncedUpdate(() => {
-          this.statusBar.hide();
-        });
-      }
+      if (params.token?.data?.stage === 'indexing') { onEnd(); }
     });
   }
 
@@ -268,26 +324,24 @@ class PhpEtymonClient {
   }
 
   private async stopClientState(state: ClientState): Promise<void> {
-    // Kill the server process if it exists
+    // Send proper LSP shutdown first so the server can flush and exit cleanly.
+    // Pass a timeout so we don't wait forever if the server is unresponsive.
+    try {
+      await state.client.stop(GRACEFUL_SHUTDOWN_TIMEOUT_MS);
+    } catch {
+      // Ignore — we'll force-kill below if the process is still alive.
+    }
+
+    // Force-kill only if the process is still running after the graceful stop.
     if (state.serverProcess && state.serverProcess.exitCode === null) {
       try {
-        this.outputChannel.appendLine(`Killing server process (PID: ${state.serverProcess.pid})`);
-        state.serverProcess.kill('SIGTERM');
-        // Give it a moment to terminate gracefully
-        await new Promise(resolve => setTimeout(resolve, GRACEFUL_SHUTDOWN_TIMEOUT_MS));
-        // If still running, force kill
-        if (state.serverProcess.exitCode === null) {
-          this.outputChannel.appendLine(`Force killing server process (PID: ${state.serverProcess.pid})`);
-          state.serverProcess.kill('SIGKILL');
-        }
+        this.outputChannel.appendLine(`Force killing server process (PID: ${state.serverProcess.pid})`);
+        state.serverProcess.kill('SIGKILL');
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.outputChannel.appendLine(`Failed to kill server process: ${message}`);
       }
     }
-    
-    // Stop the language client
-    await state.client.stop();
   }
 
   async restart(): Promise<void> {
