@@ -23,3 +23,6 @@ yarn-error.log*
 # Project
 .php-etymon.db
 *.db
+
+# CTX generated context documents
+.context/
