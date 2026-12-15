@@ -122,7 +122,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test out/test/**/*.js",
+    "test": "npm run compile && node --test out/test/*.js",
     "package": "vsce package",
     "lint": "eslint src --ext ts",
     "format": "prettier --write \"src/**/*.ts\"",
