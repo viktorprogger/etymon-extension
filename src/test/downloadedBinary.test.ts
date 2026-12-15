@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseChecksumsTxt } from '../server/checksum';
 import { normalizeTagToVersion } from '../server/platform';
+import { mergeChecksumTexts } from '../server/downloadedBinary';
 
 test('parseChecksumsTxt handles empty input', () => {
   const result = parseChecksumsTxt('');
@@ -44,6 +45,25 @@ def456  file2.zip`;
   assert.strictEqual(result.size, 2);
   assert.strictEqual(result.get('file1.tar.gz'), 'abc123');
   assert.strictEqual(result.get('file2.zip'), 'def456');
+});
+
+test('mergeChecksumTexts combines separate checksum files', () => {
+  const merged = mergeChecksumTexts([
+    'abc123  php-etymon_0.2.1_Linux_x86_64.tar.gz',
+    'def456  php-etymon_0.2.1_Darwin_arm64.tar.gz',
+  ]);
+  assert.strictEqual(merged.get('php-etymon_0.2.1_Linux_x86_64.tar.gz'), 'abc123');
+  assert.strictEqual(merged.get('php-etymon_0.2.1_Darwin_arm64.tar.gz'), 'def456');
+});
+
+test('mergeChecksumTexts lets later files override earlier entries', () => {
+  const merged = mergeChecksumTexts(['old  file.zip', 'new  file.zip']);
+  assert.strictEqual(merged.get('file.zip'), 'new');
+});
+
+test('mergeChecksumTexts handles empty input', () => {
+  assert.strictEqual(mergeChecksumTexts([]).size, 0);
+  assert.strictEqual(mergeChecksumTexts(['', '   ']).size, 0);
 });
 
 test('normalizeTagToVersion removes v prefix', () => {

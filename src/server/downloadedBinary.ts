@@ -8,7 +8,7 @@ import { getPlatformInfo, normalizeTagToVersion } from './platform';
 import { GitHubRelease, InstallMetadata } from './types';
 import { getStoragePaths, pathExists, readInstallMetadata, writeInstallMetadata } from './storage';
 
-const defaultRepo = 'viktorprogger/php-etymon';
+const defaultRepo = 'viktorprogger/etymon';
 
 export type DownloadConfig = {
   autoUpdate: boolean;
@@ -51,6 +51,18 @@ const resolveRelease = async (cfg: DownloadConfig): Promise<{ release: GitHubRel
   return { release, repo };
 };
 
+// The Darwin build job uploads its checksums separately, so merge every checksum
+// file shipped with the release before looking up an archive. Later files win.
+export const mergeChecksumTexts = (texts: string[]): Map<string, string> => {
+  const merged = new Map<string, string>();
+  for (const text of texts) {
+    for (const [name, checksum] of parseChecksumsTxt(text)) {
+      merged.set(name, checksum);
+    }
+  }
+  return merged;
+};
+
 const computeArchiveName = (tag: string, osTitle: string, archTitle: string, archiveExt: string): { archiveName: string; version: string } => {
   const version = normalizeTagToVersion(tag);
   return { archiveName: `php-etymon_${version}_${osTitle}_${archTitle}.${archiveExt}`, version };
@@ -66,9 +78,11 @@ const ensureInstalledRelease = async (
   const platform = getPlatformInfo();
   const { archiveName, version } = computeArchiveName(release.tag_name, platform.osTitle, platform.archTitle, platform.archiveExt);
 
-  const checksumsAsset = release.assets.find((a) => a.name === 'checksums.txt');
+  const checksumAssets = release.assets.filter(
+    (a) => a.name === 'checksums.txt' || a.name === 'checksums-darwin.txt',
+  );
   const archiveAsset = release.assets.find((a) => a.name === archiveName);
-  if (!checksumsAsset || !archiveAsset) {
+  if (checksumAssets.length === 0 || !archiveAsset) {
     throw new Error(`Release assets missing for ${archiveName}`);
   }
 
@@ -84,13 +98,18 @@ const ensureInstalledRelease = async (
   await fs.mkdir(releaseDir, { recursive: true });
 
   const archivePath = path.join(releaseDir, archiveName);
-  const checksumsPath = path.join(releaseDir, 'checksums.txt');
+  const checksumPaths: string[] = [];
+  const checksumTexts: string[] = [];
 
   await downloadToFile(archiveAsset.browser_download_url, archivePath);
-  await downloadToFile(checksumsAsset.browser_download_url, checksumsPath);
+  for (const asset of checksumAssets) {
+    const checksumPath = path.join(releaseDir, asset.name);
+    await downloadToFile(asset.browser_download_url, checksumPath);
+    checksumPaths.push(checksumPath);
+    checksumTexts.push(await fs.readFile(checksumPath, 'utf8'));
+  }
 
-  const checksumsRaw = await fs.readFile(checksumsPath, 'utf8');
-  const checksums = parseChecksumsTxt(checksumsRaw);
+  const checksums = mergeChecksumTexts(checksumTexts);
   const expected = checksums.get(archiveName);
   if (!expected) {
     throw new Error('Checksum entry not found');
@@ -141,7 +160,9 @@ const ensureInstalledRelease = async (
   } finally {
     // Always clean up temporary files
     await fs.rm(archivePath, { force: true }).catch(() => {});
-    await fs.rm(checksumsPath, { force: true }).catch(() => {});
+    for (const checksumPath of checksumPaths) {
+      await fs.rm(checksumPath, { force: true }).catch(() => {});
+    }
     await fs.rm(extractDir, { recursive: true, force: true }).catch(() => {});
   }
 };
