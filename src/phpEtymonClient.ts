@@ -15,6 +15,22 @@ type ClientState = {
 
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5000;
 
+// The server emits VS Code's editor command with plain JSON arguments. VS Code only
+// accepts native Uri/Position/Location instances, so route the command through the
+// extension's own handler, which converts the arguments before calling the editor command.
+const SHOW_REFERENCES_COMMAND = 'editor.action.showReferences';
+const EXTENSION_SHOW_REFERENCES_COMMAND = 'php-etymon.showReferences';
+
+function routeShowReferencesToExtension(lens: vscode.CodeLens): vscode.CodeLens {
+  if (lens.command?.command !== SHOW_REFERENCES_COMMAND) {
+    return lens;
+  }
+  return {
+    ...lens,
+    command: { ...lens.command, command: EXTENSION_SHOW_REFERENCES_COMMAND },
+  };
+}
+
 /**
  * Singleton manager for the single PHP Etymon language server client.
  */
@@ -122,18 +138,26 @@ class PhpEtymonClient {
     }
 
     const dbUri = vscode.Uri.joinPath(storageUri, 'shared', 'php-etymon.db');
-    const workspaceRoots = phpFolders.map((f) => f.uri.fsPath);
 
     const clientOptions: LanguageClientOptions = {
-      documentSelector: [{ scheme: 'file', language: 'php' }],
-      workspaceFolder: firstFolder,
+      documentSelector: phpFolders.map((f) => ({ scheme: 'file', language: 'php', pattern: `${f.uri.fsPath}/**/*.php` })),
       initializationOptions: {
         dbPath: dbUri.fsPath,
-        workspaceRoots,
         multiRootMode: this.mode,
+        disableExecuteCommandProvider: true,
       },
       outputChannel: this.outputChannel,
       traceOutputChannel: this.outputChannel,
+      middleware: {
+        provideCodeLenses: (document, token, next) =>
+          Promise.resolve(next(document, token)).then((lenses) =>
+            lenses ? lenses.map(routeShowReferencesToExtension) : lenses,
+          ),
+        resolveCodeLens: (lens, token, next) =>
+          Promise.resolve(next(lens, token)).then((resolved) =>
+            resolved ? routeShowReferencesToExtension(resolved) : resolved,
+          ),
+      },
     };
 
     // Create state first without client
@@ -150,7 +174,6 @@ class PhpEtymonClient {
     state.client = new LanguageClient(clientName, clientDisplayName, this.createServerOptions(resolved, state), clientOptions);
 
     this.outputChannel.appendLine(`Starting PHP Etymon in ${this.mode} mode for ${phpFolders.length} folders`);
-    this.context.subscriptions.push(state.client);
 
     this.setupProgressHandling(state.client);
 
@@ -344,6 +367,12 @@ class PhpEtymonClient {
       await state.client.stop(GRACEFUL_SHUTDOWN_TIMEOUT_MS);
     } catch {
       // Ignore — we'll force-kill below if the process is still alive.
+    }
+
+    try {
+      state.client.dispose();
+    } catch {
+      // Ignore disposal errors.
     }
 
     // Force-kill only if the process is still running after the graceful stop.

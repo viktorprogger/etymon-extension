@@ -235,16 +235,17 @@ export async function activate(context: vscode.ExtensionContext) {
       const uri = vscode.Uri.parse(uriString);
       const position = new vscode.Position(pos.line, pos.character);
       const vsLocations = locations.map(
-        (loc) =>
-          new vscode.Location(
-            vscode.Uri.parse(loc.uri),
-            new vscode.Range(
-              new vscode.Position(loc.range.start.line, loc.range.start.character),
-              new vscode.Position(loc.range.end.line, loc.range.end.character),
-            ),
+        (loc) => new vscode.Location(
+          vscode.Uri.parse(loc.uri),
+          new vscode.Range(
+            new vscode.Position(loc.range.start.line, loc.range.start.character),
+            new vscode.Position(loc.range.end.line, loc.range.end.character),
           ),
+        ),
       );
-
+      if (vsLocations.length === 1) {
+        return vscode.window.showTextDocument(vsLocations[0].uri, { selection: vsLocations[0].range });
+      }
       return vscode.commands.executeCommand('editor.action.showReferences', uri, position, vsLocations);
     },
   );
