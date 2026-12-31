@@ -230,8 +230,19 @@ export async function activate(context: vscode.ExtensionContext) {
     (
       uriString: string,
       pos: { line: number; character: number },
-      locations: { uri: string; range: { start: { line: number; character: number }; end: { line: number; character: number } } }[],
+      locations?:
+        | {
+            uri: string;
+            range: {
+              start: { line: number; character: number };
+              end: { line: number; character: number };
+            };
+          }[]
+        | null,
     ) => {
+      if (!locations || locations.length === 0) {
+        return;
+      }
       const uri = vscode.Uri.parse(uriString);
       const position = new vscode.Position(pos.line, pos.character);
       const vsLocations = locations.map(
