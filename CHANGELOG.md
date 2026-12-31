@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Handle zero-usage code lens references safely: `php-etymon.showReferences` now treats
+  `null`, `undefined`, or empty reference locations from the server as a no-op while
+  preserving single- and multi-reference navigation.
+- Compatible with PHP Etymon Server 0.4.0.
+
 ## 0.2.1
 
 - Point server downloads at the renamed `viktorprogger/etymon` repository.

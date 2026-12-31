@@ -2,7 +2,7 @@
   "name": "php-etymon",
   "displayName": "PHP Etymon",
   "description": "PHP Etymon language server client for VS Code",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "publisher": "viktorprogger",
   "icon": "icon.png",
   "repository": {
